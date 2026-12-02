@@ -490,12 +490,7 @@ mod tests {
 
         use crate::sign::{SignerParty, R0};
 
-        let vk_bytes: [u8; 32] = shares[0]
-            .public_key
-            .to_bytes()
-            .as_ref()
-            .try_into()
-            .unwrap();
+        let vk_bytes: [u8; 32] = shares[0].public_key.to_bytes().as_ref().try_into().unwrap();
         let path: derivation_path::DerivationPath = "m".parse().unwrap();
         let mut rng = rand::thread_rng();
         let parties: Vec<SignerParty<R0, RedPallasPoint>> = shares

@@ -409,7 +409,10 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into() || !p.is_valid_public_point()) {
+            if big_p_i_poly
+                .iter()
+                .any(|p| p.is_identity().into() || !p.is_valid_public_point())
+            {
                 return Err(QCError::InvalidMessage);
             }
 
@@ -828,7 +831,10 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into() || !p.is_valid_public_point()) {
+            if big_p_i_poly
+                .iter()
+                .any(|p| p.is_identity().into() || !p.is_valid_public_point())
+            {
                 return Err(QCError::InvalidMessage);
             }
 
@@ -1204,7 +1210,10 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into() || !p.is_valid_public_point()) {
+            if big_p_i_poly
+                .iter()
+                .any(|p| p.is_identity().into() || !p.is_valid_public_point())
+            {
                 return Err(QCError::InvalidMessage);
             }
 

@@ -125,7 +125,10 @@ where
 }
 
 /// Split the private keys into shares,
-pub fn schnorr_split_private_key_with_lost<G: Group + GroupEncoding + ValidPoint, R: CryptoRng + RngCore>(
+pub fn schnorr_split_private_key_with_lost<
+    G: Group + GroupEncoding + ValidPoint,
+    R: CryptoRng + RngCore,
+>(
     private_key: &G::Scalar,
     t: u8,
     n: u8,

@@ -159,7 +159,12 @@ mod torsion_tests {
     /// Build a "proof" whose equation *would* verify in the full group for
     /// a mixed-order statement (torsion cancels at the sampled challenge),
     /// so rejection can only come from the subgroup check.
-    fn ground_mixed_proof(x: &Scalar, y: &EdwardsPoint, session_id: &[u8; 32], want_odd: bool) -> DLogProof<EdwardsPoint> {
+    fn ground_mixed_proof(
+        x: &Scalar,
+        y: &EdwardsPoint,
+        session_id: &[u8; 32],
+        want_odd: bool,
+    ) -> DLogProof<EdwardsPoint> {
         loop {
             let r = Scalar::random(&mut thread_rng());
             let t = EdwardsPoint::mul_base(&r) + EIGHT_TORSION[1];

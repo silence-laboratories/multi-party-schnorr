@@ -19,8 +19,8 @@ use crate::common::{
     ser::Serializable,
     traits::{GroupElem, InitRound, Round, RoundSize, ScalarReduce, ValidPoint},
     utils::{
-        calculate_final_session_id_with_commitments, decrypt_message, encrypt_message, BaseMessage, EncryptedData,
-        HashBytes, SessionId,
+        calculate_final_session_id_with_commitments, decrypt_message, encrypt_message, BaseMessage,
+        EncryptedData, HashBytes, SessionId,
     },
     DLogProof,
 };
@@ -471,79 +471,81 @@ where
         // Per sender: verify the message and decrypt the ciphertext addressed
         // to this party. The plaintext is needed here because the sender's
         // round-1 commitment also binds the chain-code contribution inside it.
-        let plaintexts = messages.iter().map(|msg| {
-            if msg.session_id != self.state.final_session_id {
-                return Err(KeygenError::InvalidParticipantSet);
-            }
+        let plaintexts = messages
+            .iter()
+            .map(|msg| {
+                if msg.session_id != self.state.final_session_id {
+                    return Err(KeygenError::InvalidParticipantSet);
+                }
 
-            // Peer-supplied ciphertext list: exactly one entry per party, and
-            // every entry addressed from `msg.from_party` to its list index.
-            // Checked before any indexing so a malformed message is an error,
-            // not a panic.
-            if msg.c_i_list.len() != self.params.n as usize {
-                return Err(KeygenError::InvalidMsgCount);
-            }
-            let well_addressed = msg.c_i_list.iter().enumerate().all(|(idx, c)| {
-                c.sender_pid == msg.from_party && c.receiver_pid as usize == idx
-            });
-            if !well_addressed {
-                return Err(KeygenError::InvalidParticipantSet);
-            }
+                // Peer-supplied ciphertext list: exactly one entry per party, and
+                // every entry addressed from `msg.from_party` to its list index.
+                // Checked before any indexing so a malformed message is an error,
+                // not a panic.
+                if msg.c_i_list.len() != self.params.n as usize {
+                    return Err(KeygenError::InvalidMsgCount);
+                }
+                let well_addressed = msg.c_i_list.iter().enumerate().all(|(idx, c)| {
+                    c.sender_pid == msg.from_party && c.receiver_pid as usize == idx
+                });
+                if !well_addressed {
+                    return Err(KeygenError::InvalidParticipantSet);
+                }
 
-            // Reject commitment points outside the prime-order subgroup
-            // (e.g. Ed25519 torsion), AUDIT-006.
-            if msg.big_a_i_poly.iter().any(|p| !p.is_valid_public_point()) {
-                return Err(KeygenError::ProofError);
-            }
+                // Reject commitment points outside the prime-order subgroup
+                // (e.g. Ed25519 torsion), AUDIT-006.
+                if msg.big_a_i_poly.iter().any(|p| !p.is_valid_public_point()) {
+                    return Err(KeygenError::ProofError);
+                }
 
-            let party_id = msg.party_id();
+                let party_id = msg.party_id();
 
-            let encrypted_d_i = &msg.c_i_list[self.params.party_id as usize];
-            let sender_pubkey = find_enc_key(party_id, &self.params.party_enc_keys)
-                .ok_or(KeygenError::InvalidPid)?;
-            let plaintext = Zeroizing::new(
-                decrypt_message(&self.params.dec_key, sender_pubkey, encrypted_d_i)
-                    .ok_or(KeygenError::DecryptionError)?,
-            );
-            let chain_code_id: [u8; 32] = plaintext[32..].try_into().unwrap();
+                let encrypted_d_i = &msg.c_i_list[self.params.party_id as usize];
+                let sender_pubkey = find_enc_key(party_id, &self.params.party_enc_keys)
+                    .ok_or(KeygenError::InvalidPid)?;
+                let plaintext = Zeroizing::new(
+                    decrypt_message(&self.params.dec_key, sender_pubkey, encrypted_d_i)
+                        .ok_or(KeygenError::DecryptionError)?,
+                );
+                let chain_code_id: [u8; 32] = plaintext[32..].try_into().unwrap();
 
-            // 12.6(b)-i Verify commitments.
-            let sid = &self.state.sid_i_list[party_id as usize];
-            let commitment = &self.state.commitment_list[party_id as usize];
-            let commit_hash = hash_commitment(
-                sid,
-                party_id,
-                &msg.big_a_i_poly,
-                &msg.c_i_list,
-                &msg.r_i,
-                &chain_code_id,
-            );
-            let commit_cond = bool::from(commit_hash.ct_eq(commitment));
+                // 12.6(b)-i Verify commitments.
+                let sid = &self.state.sid_i_list[party_id as usize];
+                let commitment = &self.state.commitment_list[party_id as usize];
+                let commit_hash = hash_commitment(
+                    sid,
+                    party_id,
+                    &msg.big_a_i_poly,
+                    &msg.c_i_list,
+                    &msg.r_i,
+                    &chain_code_id,
+                );
+                let commit_cond = bool::from(commit_hash.ct_eq(commitment));
 
-            // 12.6(b)-ii Verify DLog proofs
-            // Verify DLog proofs.
-            let dlog_sid = Sha256::new()
-                .chain(b"SL-EDDSA-DLOG-PROOF")
-                .chain(self.state.final_session_id.as_ref())
-                .chain((party_id as u32).to_be_bytes())
-                .chain(b"DLOG-PROOF-1-SID")
-                .finalize()
-                .into();
+                // 12.6(b)-ii Verify DLog proofs
+                // Verify DLog proofs.
+                let dlog_sid = Sha256::new()
+                    .chain(b"SL-EDDSA-DLOG-PROOF")
+                    .chain(self.state.final_session_id.as_ref())
+                    .chain((party_id as u32).to_be_bytes())
+                    .chain(b"DLOG-PROOF-1-SID")
+                    .finalize()
+                    .into();
 
-            let dlog_cond = verfiy_dlog_proofs(
-                &msg.dlog_proofs_i,
-                &msg.big_a_i_poly,
-                &dlog_sid,
-                self.params.t,
-            );
+                let dlog_cond = verfiy_dlog_proofs(
+                    &msg.dlog_proofs_i,
+                    &msg.big_a_i_poly,
+                    &dlog_sid,
+                    self.params.t,
+                );
 
-            if !(dlog_cond && commit_cond) {
-                return Err(KeygenError::ProofError);
-            }
+                if !(dlog_cond && commit_cond) {
+                    return Err(KeygenError::ProofError);
+                }
 
-            Ok::<_, KeygenError>(plaintext)
-        })
-        .collect::<Result<Vec<_>, KeygenError>>()?;
+                Ok::<_, KeygenError>(plaintext)
+            })
+            .collect::<Result<Vec<_>, KeygenError>>()?;
 
         let mut d_i_vals = Vec::with_capacity(messages.len());
 
@@ -1303,13 +1305,8 @@ mod adversarial {
         let alt_msg1 = recommit(&mut alt);
 
         let honest_msgs1: Vec<_> = [LEFT, RIGHT].iter().map(|&i| r1[i].1).collect();
-        let view = |attacker_msg: &KeygenMsg1| {
-            vec![
-                honest_msgs1[0],
-                *attacker_msg,
-                honest_msgs1[1],
-            ]
-        };
+        let view =
+            |attacker_msg: &KeygenMsg1| vec![honest_msgs1[0], *attacker_msg, honest_msgs1[1]];
 
         let msgs_left = view(&r1[ATTACKER].1);
         let msgs_right = view(&alt_msg1);

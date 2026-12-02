@@ -67,7 +67,9 @@ pub mod serde_point {
                 // Reject points outside the prime-order subgroup
                 // (e.g. Ed25519 torsion), AUDIT-006.
                 if !point.is_valid_public_point() {
-                    return Err(serde::de::Error::custom("point outside prime-order subgroup"));
+                    return Err(serde::de::Error::custom(
+                        "point outside prime-order subgroup",
+                    ));
                 }
                 Ok(point)
             }
@@ -363,7 +365,12 @@ mod final_session_id_tests {
         // Without commitments the legacy function is reproduced.
         assert_eq!(
             calculate_final_session_id(pids.iter().copied(), &sids, &[b"extra"]),
-            calculate_final_session_id_with_commitments(pids.iter().copied(), &sids, &[], &[b"extra"])
+            calculate_final_session_id_with_commitments(
+                pids.iter().copied(),
+                &sids,
+                &[],
+                &[b"extra"]
+            )
         );
     }
 }
