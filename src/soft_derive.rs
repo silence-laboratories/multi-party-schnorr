@@ -53,7 +53,7 @@ where
     }
 
     /// Fallible variant of [`Self::new`]: returns
-    /// [`DeriveError::InvalidDerivationPath`] instead of panicking.
+    /// `DeriveError::InvalidDerivationPath` instead of panicking.
     pub fn try_new(keyshare: Arc<Keyshare<G>>, derivation_path: &str) -> Result<Self, DeriveError> {
         Ok(Self {
             keyshare,

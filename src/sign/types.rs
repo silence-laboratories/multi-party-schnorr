@@ -21,7 +21,7 @@ use crate::common::utils::SessionId;
 /// # Single-use contract (AUDIT-003)
 ///
 /// `k_i` is the signing nonce share. It is sampled once in
-/// [`SignerParty::new`] and is committed to in round 1 (`R_i = k_i * G`),
+/// `SignerParty::new` and is committed to in round 1 (`R_i = k_i * G`),
 /// before the session transcript (`final_sid`, challenge `e`) exists. It
 /// therefore cannot be re-derived from the transcript the way other proof
 /// nonces are, and it must never be used twice.
