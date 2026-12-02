@@ -525,6 +525,17 @@ where
             return Err(SignError::InvalidParticipantSet);
         }
 
+        // Per-party session ids are random; a repeated one means a copied or replayed
+        // round-1 message (AUDIT-018).
+        {
+            let mut sids = sid_list.clone();
+            sids.sort_unstable();
+            sids.dedup();
+            if sids.len() != sid_list.len() {
+                return Err(SignError::DuplicateSessionId);
+            }
+        }
+
         // Every participant id must name a party of this keyshare (AUDIT-008).
         if party_ids
             .iter()

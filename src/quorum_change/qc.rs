@@ -765,8 +765,6 @@ where
         }
 
         let mut p_i_list = self.state.p_i_list;
-        let mut root_chain_code_list = Pairs::new_with_item(self.party_id, [0u8; 32]);
-
         for p2p_msg2 in &p2p_messages {
             if p2p_msg2.from_party as usize == self.params.party_index {
                 return Err(QCError::InvalidMessage);
@@ -801,7 +799,11 @@ where
 
             p_i_list.push(from_party_id, p_j_i);
 
-            root_chain_code_list.push(from_party_id, p2p_msg2.root_chain_code);
+            // Every old party must forward the chain code this party already holds;
+            // a divergent value means an equivocating sender (AUDIT-018).
+            if p2p_msg2.root_chain_code.ct_ne(&self.root_chain_code).into() {
+                return Err(QCError::InvalidRootChainCode);
+            }
         }
 
         let mut r1_j_list = Pairs::new();
@@ -1182,7 +1184,9 @@ where
 
         // check that root_chain_code_list contains the same elements
         let root_chain_code_list = root_chain_code_list.remove_ids();
-        let root_chain_code = root_chain_code_list[0];
+        let root_chain_code = *root_chain_code_list
+            .first()
+            .ok_or(QCError::InvalidMsgCount)?;
         if !root_chain_code_list
             .iter()
             .all(|&item| item == root_chain_code)
@@ -2087,5 +2091,92 @@ mod test {
     #[test]
     fn quorum_change_only_change_threshold_taproot() {
         quorum_change_only_change_threshold::<ProjectivePoint>();
+    }
+
+    /// 2 old parties (both also new) extend to 3 parties. `tamper` may edit the
+    /// round-2 point-to-point messages. Returns the outcome of the old-to-new
+    /// party 0.
+    #[cfg(feature = "eddsa")]
+    fn run_extend_with_tamper(
+        tamper: impl FnOnce(&mut Vec<QCP2PMsg2<EdwardsPoint>>),
+    ) -> Result<Keyshare<EdwardsPoint>, QCError> {
+        let mut rng = rand::thread_rng();
+        let [k0, k1] = run_keygen::<2, 2, EdwardsPoint>();
+        let pk = k0.public_key;
+        let (old, new) = (vec![0usize, 1], vec![0usize, 1, 2]);
+        let ids = vec![(0usize, 0u8), (1, 1)];
+
+        let a = QCPartyOldToNew::new(
+            3,
+            2,
+            0,
+            old.clone(),
+            new.clone(),
+            ids.clone(),
+            &k0,
+            None,
+            rng.gen(),
+            None,
+        )
+        .unwrap();
+        let b = QCPartyOldToNew::new(
+            3,
+            2,
+            1,
+            old.clone(),
+            new.clone(),
+            ids.clone(),
+            &k1,
+            None,
+            rng.gen(),
+            None,
+        )
+        .unwrap();
+        let c = QCPartyNew::new(3, 2, 2, old, new, ids, pk, None, rng.gen(), None).unwrap();
+
+        let (a, m0) = a.process(()).unwrap();
+        let (b, m1) = b.process(()).unwrap();
+        let (c, m2) = c.process(()).unwrap();
+        let bc1 = vec![m0, m1, m2];
+        let (a, pa) = a.process(bc1.clone()).unwrap();
+        let (b, pb) = b.process(bc1.clone()).unwrap();
+        let c = c.process(bc1).unwrap();
+        let to = |i: u8| -> Vec<_> {
+            pa.iter()
+                .chain(pb.iter())
+                .filter(|m| m.to_party == i)
+                .cloned()
+                .collect()
+        };
+        let (a, qa, ba) = a.process(to(0)).unwrap();
+        let (b, qb, bb) = b.process(to(1)).unwrap();
+        let _ = c.process(to(2)).unwrap();
+
+        let mut p2p: Vec<_> = qa.into_iter().chain(qb).collect();
+        tamper(&mut p2p);
+        let for_a: Vec<_> = p2p.iter().filter(|m| m.to_party == 0).cloned().collect();
+        let for_b: Vec<_> = p2p.iter().filter(|m| m.to_party == 1).cloned().collect();
+        let bc2 = vec![ba, bb];
+        let _ = b.process((for_b, bc2.clone()));
+        a.process((for_a, bc2))
+    }
+
+    #[cfg(feature = "eddsa")]
+    #[test]
+    fn old_to_new_accepts_consistent_chain_code() {
+        assert!(run_extend_with_tamper(|_| {}).is_ok());
+    }
+
+    #[cfg(feature = "eddsa")]
+    #[test]
+    fn old_to_new_rejects_divergent_chain_code() {
+        let r = run_extend_with_tamper(|msgs| {
+            let m = msgs
+                .iter_mut()
+                .find(|m| m.from_party == 1 && m.to_party == 0)
+                .unwrap();
+            m.root_chain_code[0] ^= 1;
+        });
+        assert!(matches!(r, Err(QCError::InvalidRootChainCode)));
     }
 }

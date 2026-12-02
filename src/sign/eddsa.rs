@@ -332,4 +332,29 @@ mod tests {
             Some(SignError::InvalidSessionId(1))
         ));
     }
+
+    #[test]
+    fn round1_rejects_duplicate_session_ids() {
+        use crate::common::utils::support::run_round;
+        use crate::sign::SignError;
+
+        let shares = run_keygen::<2, 3, EdwardsPoint>();
+        let parties: Vec<_> = shares[..2]
+            .iter()
+            .map(|ks| {
+                SignerParty::<_, EdwardsPoint>::new(
+                    Arc::new(ks.clone()),
+                    TEST_SIGN_MESSAGE.to_vec(),
+                    "m/0".parse().unwrap(),
+                    &mut rand::thread_rng(),
+                )
+            })
+            .collect();
+        let (mut parties, mut msgs): (Vec<_>, Vec<_>) = run_round(parties, ()).into_iter().unzip();
+        msgs[1].session_id = msgs[0].session_id;
+        assert!(matches!(
+            parties.remove(0).process(msgs).err(),
+            Some(SignError::DuplicateSessionId)
+        ));
+    }
 }

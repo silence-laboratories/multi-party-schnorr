@@ -75,6 +75,12 @@
   `SignError::InvalidSessionId(party)`. A stale or foreign partial signature is rejected
   early and the sender is named. A malicious but in-session partial signature still surfaces
   as `InvalidSignature` (per-party verification is not implemented).
+- AUDIT-018: `QCPartyOldToNew` now compares the root chain code forwarded by each old
+  party with its own (`InvalidRootChainCode`) instead of collecting it and never checking;
+  `QCPartyNew` no longer indexes an empty chain-code list. Signing round 1 returns the
+  previously unused `SignError::DuplicateSessionId` when two participants announce the
+  same session id. (The `EncryptedData` sender/receiver check of this finding was fixed
+  with AUDIT-004.)
 
 ## [1.3.0-pre.6] - 2026-06-26
 
