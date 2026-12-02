@@ -81,6 +81,10 @@
   previously unused `SignError::DuplicateSessionId` when two participants announce the
   same session id. (The `EncryptedData` sender/receiver check of this finding was fixed
   with AUDIT-004.)
+- AUDIT-016: the keygen session helpers return `SessionError::Encode` instead of silently
+  truncating the payload offset to `u16`, and `SessionError` documents the storage
+  requirements (authenticated, single-use, bound to a state id; decrypt before parsing the
+  associated data).
 
 ## [1.3.0-pre.6] - 2026-06-26
 
