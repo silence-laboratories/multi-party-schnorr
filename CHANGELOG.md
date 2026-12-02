@@ -57,6 +57,10 @@
 - [`sl-mpc-vrf`](crates/sl-mpc-vrf/): VRF eval / DKG re-entry guards and transcript-bound
   proof nonces (see that crate’s changelog). EdDSA keygen/sign DLog nonces already mixed
   `final_sid` into the RNG seed; MLSAG DH-tuple proof nonces now do the same.
+- AUDIT-008: signing and re-randomisation round 1 reject a peer id that is not below
+  `total_parties` (`InvalidParticipantSet`), and the Lagrange coefficient code evaluates
+  `id + 1` in `u64`, so id 255 no longer overflows `u8` (panic with overflow checks, a zero
+  coefficient and an invalid signature without them).
 
 ## [1.3.0-pre.6] - 2026-06-26
 

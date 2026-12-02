@@ -213,4 +213,43 @@ mod tests {
     fn sign_5_10() {
         run_sign_both_formats::<5, 10, 5>();
     }
+
+    fn round1_with_peer_id(peer_id: u8) -> Option<crate::sign::SignError> {
+        let shares = run_keygen::<2, 3, EdwardsPoint>();
+        let parties: Vec<_> = shares[..2]
+            .iter()
+            .map(|ks| {
+                SignerParty::<_, EdwardsPoint>::new(
+                    Arc::new(ks.clone()),
+                    TEST_SIGN_MESSAGE.to_vec(),
+                    "m/0".parse().unwrap(),
+                    &mut rand::thread_rng(),
+                )
+            })
+            .collect();
+        let (mut parties, mut msgs): (Vec<_>, Vec<_>) =
+            crate::common::utils::support::run_round(parties, ())
+                .into_iter()
+                .unzip();
+        msgs[1].from_party = peer_id;
+        parties.remove(0).process(msgs).err()
+    }
+
+    #[test]
+    fn round1_rejects_out_of_range_peer_ids() {
+        use crate::sign::SignError;
+
+        // total_parties == 3, so ids 3, 254 and 255 name no party (AUDIT-008).
+        for id in [3u8, 254, 255] {
+            assert!(
+                matches!(
+                    round1_with_peer_id(id),
+                    Some(SignError::InvalidParticipantSet)
+                ),
+                "peer id {id} must be rejected"
+            );
+        }
+        // an in-range id is still accepted
+        assert!(round1_with_peer_id(2).is_none());
+    }
 }

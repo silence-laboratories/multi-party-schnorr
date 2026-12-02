@@ -322,6 +322,14 @@ impl Round for RerandParty<RerandR1> {
             return Err(RerandError::InvalidParticipantSet);
         }
 
+        // Every participant id must name a party of this keyshare (AUDIT-008).
+        if party_ids
+            .iter()
+            .any(|&pid| pid >= self.keyshare.total_parties)
+        {
+            return Err(RerandError::InvalidParticipantSet);
+        }
+
         if party_ids.len() < self.keyshare.threshold as usize
             || party_ids.len() > self.keyshare.total_parties as usize
         {
@@ -595,5 +603,26 @@ mod tests {
             apply_alpha(shares[0].clone(), -ask),
             Err(RerandError::IdentityRk)
         ));
+    }
+
+    #[test]
+    fn round1_rejects_out_of_range_peer_ids() {
+        let shares = run_keygen::<2, 3, RedPallasPoint>();
+        for id in [3u8, 255] {
+            let mut rng = rand::thread_rng();
+            let parties: Vec<_> = shares[..2]
+                .iter()
+                .cloned()
+                .map(|ks| RerandParty::new(ks, &mut rng))
+                .collect();
+            let (mut parties, mut msgs): (Vec<_>, Vec<_>) =
+                run_round(parties, ()).into_iter().unzip();
+            msgs[1].from_party = id;
+            let err = parties.remove(0).process(msgs).err();
+            assert!(
+                matches!(err, Some(RerandError::InvalidParticipantSet)),
+                "peer id {id} must be rejected"
+            );
+        }
     }
 }

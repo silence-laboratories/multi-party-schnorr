@@ -411,6 +411,14 @@ where
             return Err(SignError::InvalidParticipantSet);
         }
 
+        // Every participant id must name a party of this keyshare (AUDIT-008).
+        if party_ids
+            .iter()
+            .any(|&pid| pid >= self.params.total_parties)
+        {
+            return Err(SignError::InvalidParticipantSet);
+        }
+
         // Check if the number of parties is within the threshold
         if party_ids.len() < self.params.threshold as usize
             || party_ids.len() > self.params.total_parties as usize
