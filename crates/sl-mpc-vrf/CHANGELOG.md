@@ -6,6 +6,9 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ### Fixed
 
+- AUDIT-205: DKG `Context::round2_in` is single-use. A successful call wipes the dealing secrets
+  and sets `round2_complete`; later calls return `InvalidState`. A failed call leaves the context
+  usable for a retry.
 - AUDIT-204: secrets are wiped. `P2pShare` is `ZeroizeOnDrop` and no longer `Copy`; the DKG
   dealing polynomial is stored in a zeroizing `SecretPolynomial` (same serde layout) and
   `Context` wipes polynomial, shares, nonce seed and chain-code contribution on drop;

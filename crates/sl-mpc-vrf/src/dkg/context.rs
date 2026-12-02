@@ -66,6 +66,7 @@ pub struct Context {
 
     msg1_generated: bool,
     round1_complete: bool,
+    round2_complete: bool,
 }
 
 impl Drop for Context {
@@ -107,6 +108,7 @@ impl Context {
             sid_i_list: Vec::new(),
             msg1_generated: false,
             round1_complete: false,
+            round2_complete: false,
         })
     }
 
@@ -259,11 +261,15 @@ impl Context {
     ///
     /// Each inbound message was peer-to-peer, encrypted to this party and signed
     /// by its sender.
+    ///
+    /// A successful call completes the context: it wipes the dealing secrets and every
+    /// further call returns [`VrfKeygenError::InvalidState`]. A failed call leaves the context
+    /// unchanged so the host can retry with corrected messages.
     pub fn round2_in(
         &mut self,
         messages: Vec<VrfKeygenMsg2>,
     ) -> Result<VrfKeyshare, VrfKeygenError> {
-        if !self.round1_complete {
+        if !self.round1_complete || self.round2_complete {
             return Err(VrfKeygenError::InvalidState);
         }
         let messages = validate_input_messages(messages, self.party.total_parties)?;
@@ -384,6 +390,10 @@ impl Context {
             final_session_id: self.final_session_id,
         };
         d_i_share.zeroize();
+
+        // One keyshare per context: wipe the dealing secrets and refuse further calls.
+        self.round2_complete = true;
+        self.wipe_secrets();
         Ok(keyshare)
     }
 }
@@ -584,5 +594,45 @@ mod tests {
         };
         assert!(p1.round2_in(pick([&out_a0, &out_p1, &out_p2], 1)).is_err());
         assert!(p2.round2_in(pick([&out_b0, &out_p1, &out_p2], 2)).is_err());
+    }
+
+    #[test]
+    fn vrf_dkg_round2_cannot_be_reentered() {
+        let mut rng = rand::thread_rng();
+        let mut parties = init_states(3, 2);
+        let msg1: Vec<_> = parties
+            .iter_mut()
+            .map(|p| p.round1_out(&mut rng).unwrap())
+            .collect();
+        let all_msg2: Vec<_> = parties
+            .iter_mut()
+            .flat_map(|party| party.round1_in(&mut rng, msg1.clone()).unwrap())
+            .collect();
+
+        let batch: Vec<_> = all_msg2
+            .iter()
+            .filter(|m| m.to_party == 0)
+            .cloned()
+            .collect();
+
+        // A failed call does not consume the context.
+        let mut bad = batch.clone();
+        bad[0].share.data[32] ^= 1;
+        assert_eq!(
+            parties[0].round2_in(bad).err(),
+            Some(super::VrfKeygenError::ProofError)
+        );
+
+        assert!(parties[0].round2_in(batch.clone()).is_ok());
+        assert_eq!(
+            parties[0].round2_in(batch).err(),
+            Some(super::VrfKeygenError::InvalidState)
+        );
+        // Dealing secrets are gone after completion.
+        assert!(parties[0]
+            .polynomial
+            .iter()
+            .all(|c| *c == curve25519_dalek::Scalar::ZERO));
+        assert!(parties[0].c_i_j.is_empty());
     }
 }
