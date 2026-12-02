@@ -179,6 +179,25 @@ pub fn calculate_final_session_id(
     sid_i_list: &[SessionId],
     extra: &[&[u8]],
 ) -> SessionId {
+    calculate_final_session_id_with_commitments(party_ids, sid_i_list, &[], extra)
+}
+
+/// Calculates the final session id from the list of session ids and the
+/// round-1 commitments of all parties.
+///
+/// Hashing the commitments into the session id makes every later round depend
+/// on the exact commitment each party received. A sender that shows different
+/// commitments to different recipients (equivocation on a non-reliable
+/// broadcast channel) therefore causes honest parties to compute different
+/// session ids, and the round-2 session-id and proof checks abort the run.
+///
+/// With an empty `commitment_list` the result equals [`calculate_final_session_id`].
+pub fn calculate_final_session_id_with_commitments(
+    party_ids: impl Iterator<Item = u8>,
+    sid_i_list: &[SessionId],
+    commitment_list: &[HashBytes],
+    extra: &[&[u8]],
+) -> SessionId {
     let mut hasher = Sha256::new();
 
     for e in extra {
@@ -187,6 +206,7 @@ pub fn calculate_final_session_id(
 
     party_ids.for_each(|pid| hasher.update((pid as u32).to_be_bytes()));
     sid_i_list.iter().for_each(|sid| hasher.update(sid));
+    commitment_list.iter().for_each(|c| hasher.update(c));
 
     hasher.finalize().into()
 }
@@ -280,5 +300,56 @@ pub mod support {
             .try_into()
             .map_err(|_| panic!("Failed to convert keyshares"))
             .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod final_session_id_tests {
+    use super::*;
+
+    #[test]
+    fn final_session_id_binds_commitments() {
+        let pids = [0u8, 1, 2];
+        let sids = [[1u8; 32], [2u8; 32], [3u8; 32]];
+        let commitments = [[4u8; 32], [5u8; 32], [6u8; 32]];
+
+        let base = calculate_final_session_id_with_commitments(
+            pids.iter().copied(),
+            &sids,
+            &commitments,
+            &[b"extra"],
+        );
+
+        // Same inputs, same id.
+        assert_eq!(
+            base,
+            calculate_final_session_id_with_commitments(
+                pids.iter().copied(),
+                &sids,
+                &commitments,
+                &[b"extra"],
+            )
+        );
+
+        // Any single changed commitment changes the id.
+        for i in 0..commitments.len() {
+            let mut other = commitments;
+            other[i][0] ^= 1;
+            assert_ne!(
+                base,
+                calculate_final_session_id_with_commitments(
+                    pids.iter().copied(),
+                    &sids,
+                    &other,
+                    &[b"extra"],
+                )
+            );
+        }
+
+        // Without commitments the legacy function is reproduced.
+        assert_eq!(
+            calculate_final_session_id(pids.iter().copied(), &sids, &[b"extra"]),
+            calculate_final_session_id_with_commitments(pids.iter().copied(), &sids, &[], &[b"extra"])
+        );
     }
 }

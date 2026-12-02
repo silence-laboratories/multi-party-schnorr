@@ -293,11 +293,7 @@ where
             commitment_list.push(message.commitment_1);
         }
 
-        let final_session_id: [u8; 32] = sid_i_list
-            .iter()
-            .fold(Sha256::new(), |hash, sid| hash.chain_update(sid))
-            .finalize()
-            .into();
+        let final_session_id = final_session_id(&sid_i_list, &commitment_list);
 
         let new_n = self.params.new_parties.len();
         let new_x_i_list: Vec<G::Scalar> = (1..=new_n as u64).map(G::Scalar::from).collect();
@@ -579,11 +575,7 @@ where
             commitment_list.push(message.commitment_1);
         }
 
-        let final_session_id: [u8; 32] = sid_i_list
-            .iter()
-            .fold(Sha256::new(), |hash, sid| hash.chain_update(sid))
-            .finalize()
-            .into();
+        let final_session_id = final_session_id(&sid_i_list, &commitment_list);
 
         let new_n = self.params.new_parties.len();
         let new_x_i_list: Vec<G::Scalar> = (1..=new_n as u64).map(G::Scalar::from).collect();
@@ -1050,11 +1042,7 @@ where
             commitment_list.push(message.commitment_1);
         }
 
-        let final_session_id: [u8; 32] = sid_i_list
-            .iter()
-            .fold(Sha256::new(), |hash, sid| hash.chain_update(sid))
-            .finalize()
-            .into();
+        let final_session_id = final_session_id(&sid_i_list, &commitment_list);
 
         let next_state = QCPartyNew {
             params: self.params,
@@ -1308,6 +1296,22 @@ where
         };
         Ok(keyshare)
     }
+}
+
+/// Final session id of a quorum-change run.
+///
+/// Hashes the round-1 commitments next to the per-party session ids, so a
+/// sender that equivocates on `commitment_1` makes honest parties disagree on
+/// the session id used by every later commitment and abort.
+fn final_session_id(sid_i_list: &[SessionId], commitment_list: &[HashBytes]) -> SessionId {
+    let hash = sid_i_list
+        .iter()
+        .fold(Sha256::new(), |hash, sid| hash.chain_update(sid));
+    commitment_list
+        .iter()
+        .fold(hash, |hash, c| hash.chain_update(c))
+        .finalize()
+        .into()
 }
 
 fn hash_commitment_1<G>(

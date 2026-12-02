@@ -19,7 +19,7 @@ use crate::common::{
     ser::Serializable,
     traits::{GroupElem, InitRound, Round, RoundSize, ScalarReduce},
     utils::{
-        calculate_final_session_id, decrypt_message, encrypt_message, BaseMessage, EncryptedData,
+        calculate_final_session_id_with_commitments, decrypt_message, encrypt_message, BaseMessage, EncryptedData,
         HashBytes, SessionId,
     },
     DLogProof,
@@ -395,7 +395,12 @@ where
             party_id_list.push(party_pubkey_idx);
         }
 
-        let final_sid = calculate_final_session_id(party_id_list.iter().copied(), &sid_i_list, &[]);
+        let final_sid = calculate_final_session_id_with_commitments(
+            party_id_list.iter().copied(),
+            &sid_i_list,
+            &commitment_list,
+            &[],
+        );
 
         // 12.4(b)
         // Bind DLog nonces to the transcript: if the same R1 state is processed
@@ -1142,7 +1147,7 @@ mod adversarial {
 
     /// Run round 1 for every party, all seeing the same round-1 messages.
     fn round1(parties: Vec<(R1Party, KeygenMsg1)>) -> (Vec<R2Party>, Vec<KeygenMsg2<G>>) {
-        let msgs1: Vec<_> = parties.iter().map(|(_, m)| m.clone()).collect();
+        let msgs1: Vec<_> = parties.iter().map(|(_, m)| *m).collect();
         parties
             .into_iter()
             .map(|(p, _)| p.process(msgs1.clone()).unwrap())
@@ -1177,7 +1182,7 @@ mod adversarial {
     #[test]
     fn long_ciphertext_list_is_rejected() {
         let mut r1 = round0();
-        let extra = r1[ATTACKER].0.state.c_i_j[0].clone();
+        let extra = r1[ATTACKER].0.state.c_i_j[0];
         r1[ATTACKER].0.state.c_i_j.push(extra);
         r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
 
@@ -1268,5 +1273,58 @@ mod adversarial {
             .iter()
             .all(|s| s.root_chain_code == shares[0].root_chain_code
                 && s.public_key == shares[0].public_key));
+    }
+
+    /// AUDIT-005: a sender that shows different (individually valid)
+    /// round-1 commitments to different recipients must not get both
+    /// recipients to proceed on the same transcript.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn round1_commitment_equivocation_is_detected() {
+        const LEFT: usize = 0;
+        const RIGHT: usize = 2;
+
+        let mut r1 = round0();
+
+        // Second, equally valid opening of the attacker's state: same
+        // polynomial and session id, different blinding value r_i.
+        let mut alt = {
+            let mut bytes = vec![];
+            ciborium::into_writer(&r1[ATTACKER].0, &mut bytes).unwrap();
+            ciborium::from_reader::<R1Party, _>(bytes.as_slice()).unwrap()
+        };
+        alt.rand_params.r_i[0] ^= 0xff;
+        let alt_msg1 = recommit(&mut alt);
+
+        let honest_msgs1: Vec<_> = [LEFT, RIGHT].iter().map(|&i| r1[i].1).collect();
+        let view = |attacker_msg: &KeygenMsg1| {
+            vec![
+                honest_msgs1[0],
+                *attacker_msg,
+                honest_msgs1[1],
+            ]
+        };
+
+        let msgs_left = view(&r1[ATTACKER].1);
+        let msgs_right = view(&alt_msg1);
+
+        let (left, left_msg2) = r1.remove(LEFT).0.process(msgs_left.clone()).unwrap();
+        let (att_left, att_left_msg2) = r1.remove(0).0.process(msgs_left).unwrap();
+        let (right, right_msg2) = r1.remove(0).0.process(msgs_right.clone()).unwrap();
+        let (_att_right, att_right_msg2) = alt.process(msgs_right).unwrap();
+        drop(att_left);
+
+        // Each honest party sees its own side of the attacker's equivocation.
+        let to_left = vec![left_msg2.clone(), att_left_msg2, right_msg2.clone()];
+        let to_right = vec![left_msg2, att_right_msg2, right_msg2];
+
+        assert!(matches!(
+            left.process(to_left),
+            Err(KeygenError::InvalidParticipantSet)
+        ));
+        assert!(matches!(
+            right.process(to_right),
+            Err(KeygenError::InvalidParticipantSet)
+        ));
     }
 }

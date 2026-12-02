@@ -29,7 +29,7 @@ use crate::{
     common::{
         get_lagrange_coeff,
         traits::{GroupElem, Round, ScalarReduce},
-        utils::{calculate_final_session_id, HashBytes, SessionId},
+        utils::{calculate_final_session_id_with_commitments, HashBytes, SessionId},
         DLogProof, Legacy, SoftDeriveChildHmac,
     },
     keygen::Keyshare,
@@ -381,9 +381,10 @@ where
             return Err(SignError::InvalidParticipantSet);
         }
 
-        let final_sid = calculate_final_session_id(
+        let final_sid = calculate_final_session_id_with_commitments(
             party_ids.iter().copied(),
             &sid_list,
+            &commitment_list,
             #[cfg(feature = "keyshare-session-id")]
             &[&self.params.message, &self.final_session_id],
             #[cfg(not(feature = "keyshare-session-id"))]

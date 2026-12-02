@@ -22,6 +22,13 @@
 - AUDIT-004: `KeygenParty<R2>::process` rejects a `KeygenMsg2` whose `c_i_list` does not
   hold exactly `n` ciphertexts addressed `from_party -> index` (`InvalidMsgCount` /
   `InvalidParticipantSet`) instead of panicking on an out-of-bounds index.
+- AUDIT-005: the final session id of DKG, signing and quorum change now also hashes the
+  round-1 commitments of all parties
+  ([`calculate_final_session_id_with_commitments`](src/common/utils.rs)). A sender that
+  equivocates on its round-1 commitment (no reliable broadcast) makes honest parties
+  disagree on `final_sid`, and round 2 aborts. Wire formats are unchanged; the derived
+  session ids are, so all participants of one run must use the same version. Integrators
+  should still provide a broadcast channel.
 - AUDIT-001: the DKG round-1 commitment now also binds the sender's chain-code
   contribution (`chain_code_id`). Each recipient checks it against the value inside its own
   ciphertext, so a sender that encrypts different contributions to different parties makes
