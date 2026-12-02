@@ -260,8 +260,7 @@ impl Context {
         let aux = (self.party_id as u32).to_be_bytes();
         // Bind proof nonces to the transcript so a replayed/cloned Context with a
         // different final_session_id cannot reuse r under a new Fiat–Shamir e.
-        let mut proof_rng =
-            dh_tuple_proof_rng(&self.seed, &self.final_session_id, &self.pid_list);
+        let mut proof_rng = dh_tuple_proof_rng(&self.seed, &self.final_session_id, &self.pid_list);
         let z_i = self.m_point * vrf_ki;
         let mut transcript = dh_tuple_transcript(&self.final_session_id, &aux);
         let pi = DhTupleProof::prove(

@@ -11,6 +11,11 @@
   [`decode_alpha`](src/keygen/rerandomize.rs), [`derive_rk`](src/keygen/rerandomize.rs),
   [`verify_rk`](src/keygen/rerandomize.rs). Rejects zero α, identity `rk`, and non-canonical
   encodings (`ZeroAlpha`, `IdentityRk`, `InvalidAlphaEncoding`, `RkMismatch`).
+- `SignerParty::try_new` / `try_new_with_format` (EdDSA, Taproot, RedPallas) and
+  `DeriveParty::try_new`: fallible constructors that return
+  `SignError::InvalidKeyDerivation` / `DeriveError::InvalidDerivationPath` for a derivation
+  path that cannot be applied (hardened component, `Bip32Public` on RedPallas, unparsable
+  string). `new` / `new_with_format` keep their signatures and now document that they panic.
 
 ### Changed
 
@@ -19,9 +24,70 @@
 
 ### Fixed
 
+- AUDIT-004: `KeygenParty<R2>::process` rejects a `KeygenMsg2` whose `c_i_list` does not
+  hold exactly `n` ciphertexts addressed `from_party -> index` (`InvalidMsgCount` /
+  `InvalidParticipantSet`) instead of panicking on an out-of-bounds index.
+- AUDIT-005: the final session id of DKG, signing and quorum change now also hashes the
+  round-1 commitments of all parties
+  ([`calculate_final_session_id_with_commitments`](src/common/utils.rs)). A sender that
+  equivocates on its round-1 commitment (no reliable broadcast) makes honest parties
+  disagree on `final_sid`, and round 2 aborts. Wire formats are unchanged; the derived
+  session ids are, so all participants of one run must use the same version. Integrators
+  should still provide a broadcast channel.
+- AUDIT-001: the DKG round-1 commitment now also binds the sender's chain-code
+  contribution (`chain_code_id`). Each recipient checks it against the value inside its own
+  ciphertext, so a sender that encrypts different contributions to different parties makes
+  an honest party abort (`ProofError`) instead of yielding diverging `root_chain_code`
+  values. Wire format is unchanged; the commitment hash is, so all DKG participants must run
+  the same version.
+- AUDIT-003 (documentation + hardening, accepted residual risk): `SignEntropy` and the
+  signing `Params` are now zeroised on drop (nonce share, seeds, shamir share and additive
+  offset), so a state consumed by a failing `process` does not leave secrets in memory.
+  `SignerParty` and `SignEntropy` now document the single-use contract in rustdoc and the
+  README: a serialised signing state must be processed exactly once, or stored in
+  single-use, rollback-protected storage and deleted after use. Re-running a stored
+  `R0`/`R1` state with different inbound messages still leaks the share and is the host's
+  responsibility to prevent.
+- AUDIT-006: prime-order subgroup validation for Ed25519 points. New
+  [`ValidPoint::is_valid_public_point`](src/common/mod.rs) hook
+  (`GroupElem` now requires it): `EdwardsPoint` checks
+  `is_torsion_free()`, prime-order curves (`secp256k1`, Pallas) accept any
+  point. Enforced at `serde_point` / `serde_vec_point` deserialization,
+  `DLogProof::verify` (proof commitment `t` and statement `y`), DKG round 2
+  (Feldman coefficients), EdDSA signing round 2 (peer nonce `R_j`), and
+  quorum change round 2 (Feldman coefficients). This rejects mixed-order
+  points that previously passed Feldman/DLog checks whenever the torsion
+  cancelled; no wire format change. Custom `GroupElem` implementations
+  outside the crate must now also implement `ValidPoint`.
 - [`sl-mpc-vrf`](crates/sl-mpc-vrf/): VRF eval / DKG re-entry guards and transcript-bound
   proof nonces (see that crate’s changelog). EdDSA keygen/sign DLog nonces already mixed
   `final_sid` into the RNG seed; MLSAG DH-tuple proof nonces now do the same.
+- AUDIT-008: signing and re-randomisation round 1 reject a peer id that is not below
+  `total_parties` (`InvalidParticipantSet`), and the Lagrange coefficient code evaluates
+  `id + 1` in `u64`, so id 255 no longer overflows `u8` (panic with overflow checks, a zero
+  coefficient and an invalid signature without them).
+- AUDIT-010: Taproot `SignReady` / `PartialSign` `process` return `SignError`
+  (`InvalidDigest`, `InvalidKeyDerivation`, `InvalidThreshold`) instead of panicking on a
+  tampered persisted state (message that is not 32 bytes, identity public key, empty
+  participant list).
+- AUDIT-013: signing rounds 2 and 3 compare the `session_id` of every `SignMsg2` /
+  `SignMsg3` with the receiver's final session id and return the new
+  `SignError::InvalidSessionId(party)`. A stale or foreign partial signature is rejected
+  early and the sender is named. A malicious but in-session partial signature still surfaces
+  as `InvalidSignature` (per-party verification is not implemented).
+- AUDIT-018: `QCPartyOldToNew` now compares the root chain code forwarded by each old
+  party with its own (`InvalidRootChainCode`) instead of collecting it and never checking;
+  `QCPartyNew` no longer indexes an empty chain-code list. Signing round 1 returns the
+  previously unused `SignError::DuplicateSessionId` when two participants announce the
+  same session id. (The `EncryptedData` sender/receiver check of this finding was fixed
+  with AUDIT-004.)
+- AUDIT-016: the keygen session helpers return `SessionError::Encode` instead of silently
+  truncating the payload offset to `u16`, and `SessionError` documents the storage
+  requirements (authenticated, single-use, bound to a state id; decrypt before parsing the
+  associated data).
+- AUDIT-017 (documentation): the `seed` parameter of `KeygenParty::new`, the three
+  `QCParty*::new` constructors and `server_init` documents that it is the sole source of
+  randomness and must be fresh, secret and never reused.
 
 ## [1.3.0-pre.6] - 2026-06-26
 

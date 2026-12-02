@@ -24,6 +24,9 @@ pub enum DeriveError {
     #[error("Invalid party ids on messages list")]
     /// Error in derivation
     DerivationError,
+    #[error("Invalid derivation path")]
+    /// The derivation path string could not be parsed
+    InvalidDerivationPath,
 }
 
 pub struct DeriveParty<G, F = Legacy>
@@ -39,12 +42,25 @@ impl<G, F> DeriveParty<G, F>
 where
     G: GroupElem,
 {
+    /// Create a derive party.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` does not parse. Use [`Self::try_new`] for
+    /// untrusted input.
     pub fn new(keyshare: Arc<Keyshare<G>>, derivation_path: &str) -> Self {
-        Self {
+        Self::try_new(keyshare, derivation_path).expect("invalid derivation path")
+    }
+
+    /// Fallible variant of [`Self::new`]: returns
+    /// `DeriveError::InvalidDerivationPath` instead of panicking.
+    pub fn try_new(keyshare: Arc<Keyshare<G>>, derivation_path: &str) -> Result<Self, DeriveError> {
+        Ok(Self {
             keyshare,
-            derivation_path: DerivationPath::from_str(derivation_path).unwrap(),
+            derivation_path: DerivationPath::from_str(derivation_path)
+                .map_err(|_| DeriveError::InvalidDerivationPath)?,
             _format: PhantomData,
-        }
+        })
     }
 }
 
@@ -133,5 +149,29 @@ mod test {
             .cloned()
             .collect();
         let _ = run_derivation::<k256::ProjectivePoint, Legacy>(&subset, "m/0");
+    }
+
+    #[cfg(feature = "eddsa")]
+    #[test]
+    fn try_new_rejects_bad_paths_without_panicking() {
+        use alloc::sync::Arc;
+        use curve25519_dalek::EdwardsPoint;
+
+        let shares = run_keygen::<2, 2, EdwardsPoint>();
+        let ks = Arc::new(shares[0].clone());
+
+        assert!(matches!(
+            DeriveParty::<EdwardsPoint, Legacy>::try_new(ks.clone(), "not a path"),
+            Err(DeriveError::InvalidDerivationPath)
+        ));
+
+        // hardened component parses, but cannot be applied to a public key
+        let party = DeriveParty::<EdwardsPoint, Legacy>::try_new(ks.clone(), "m/0'").unwrap();
+        assert!(matches!(
+            party.process(()),
+            Err(DeriveError::DerivationError)
+        ));
+
+        assert!(DeriveParty::<EdwardsPoint, Legacy>::try_new(ks, "m/0").is_ok());
     }
 }

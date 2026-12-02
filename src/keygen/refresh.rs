@@ -9,19 +9,20 @@ use ff::Field;
 use crate::common::traits::GroupElem;
 
 #[cfg(feature = "serde")]
+use crate::common::traits::ValidPoint;
 use crate::common::{ser::Serializable, utils::serde_point};
 
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(bound(
-        serialize = "G: Group + GroupEncoding, G::Scalar: Serializable",
-        deserialize = "G: Group + GroupEncoding, G::Scalar: Serializable"
+        serialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable",
+        deserialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable"
     ))
 )]
 pub struct KeyRefreshData<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     /// Party id of the key share
     pub party_id: u8,

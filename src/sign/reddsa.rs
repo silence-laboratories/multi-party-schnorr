@@ -18,6 +18,7 @@ use crate::common::redpallas::RedPallasPoint;
 use crate::common::traits::Round;
 
 use super::{
+    check_session_ids,
     messages::{SignComplete, SignMsg3},
     validate_input_messages, PartialSign, SignError, SignReady,
 };
@@ -90,6 +91,10 @@ impl Round for PartialSign<RedPallasPoint> {
 
     fn process(self, messages: Self::Input) -> Result<Self::Output, Self::Error> {
         let messages = validate_input_messages(messages, &self.pid_list)?;
+        check_session_ids(
+            messages.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.session_id,
+        )?;
         let mut s = self.s_i;
         for msg in messages {
             if msg.from_party == self.party_id {
@@ -228,5 +233,19 @@ mod tests {
     #[test]
     fn sign_3_5() {
         run_sign_both_formats::<3, 5, 3>();
+    }
+
+    #[test]
+    fn try_new_with_bip32_public_returns_err() {
+        use crate::sign::SignError;
+
+        let shares = run_keygen::<2, 2, RedPallasPoint>();
+        let r = SignerParty::<_, RedPallasPoint>::try_new_with_format::<_, Bip32Public>(
+            Arc::new(shares[0].clone()),
+            b"msg".to_vec(),
+            "m/0".parse().unwrap(),
+            &mut rand::thread_rng(),
+        );
+        assert!(matches!(r, Err(SignError::InvalidKeyDerivation)));
     }
 }

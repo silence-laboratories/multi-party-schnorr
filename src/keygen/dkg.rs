@@ -17,10 +17,10 @@ use sl_mpc_mate::math::GroupPolynomial;
 
 use crate::common::{
     ser::Serializable,
-    traits::{GroupElem, InitRound, Round, RoundSize, ScalarReduce},
+    traits::{GroupElem, InitRound, Round, RoundSize, ScalarReduce, ValidPoint},
     utils::{
-        calculate_final_session_id, decrypt_message, encrypt_message, BaseMessage, EncryptedData,
-        HashBytes, SessionId,
+        calculate_final_session_id_with_commitments, decrypt_message, encrypt_message, BaseMessage,
+        EncryptedData, HashBytes, SessionId,
     },
     DLogProof,
 };
@@ -48,7 +48,7 @@ pub const DKG_LABEL: &[u8] = b"SilenceLaboratories-Schnorr-DKG";
 )]
 pub struct KeygenParty<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     params: KeygenParams,
@@ -60,7 +60,7 @@ where
 
 impl<T, G> RoundSize for KeygenParty<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     fn message_count(&self) -> usize {
@@ -93,13 +93,13 @@ pub struct R0;
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(bound(
-        serialize = "G: Group + GroupEncoding",
-        deserialize = "G: Group + GroupEncoding"
+        serialize = "G: Group + GroupEncoding + ValidPoint",
+        deserialize = "G: Group + GroupEncoding + ValidPoint"
     ))
 )]
 pub struct R1<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     big_a_i: GroupPolynomial<G>,
     c_i_j: Vec<EncryptedData>,
@@ -154,6 +154,14 @@ where
     G::Scalar: Serializable,
 {
     /// Create a new keygen party.
+    ///
+    /// # Seed
+    ///
+    /// `seed` is the only source of randomness for this party: the polynomial, session id,
+    /// blinding value, chain-code contribution and `crypto_box` nonces are all derived from it with
+    /// `ChaCha20Rng`. It must be 32 bytes from a cryptographically secure RNG, fresh for every run,
+    /// kept secret and never reused: the same seed reproduces the same polynomial and the same
+    /// nonces under the same static keys.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         t: u8,
@@ -318,6 +326,7 @@ where
             &big_a_i,
             &c_i_j,
             &self.rand_params.r_i,
+            &self.rand_params.chain_code_id,
         );
 
         // 12.2(f)
@@ -394,7 +403,12 @@ where
             party_id_list.push(party_pubkey_idx);
         }
 
-        let final_sid = calculate_final_session_id(party_id_list.iter().copied(), &sid_i_list, &[]);
+        let final_sid = calculate_final_session_id_with_commitments(
+            party_id_list.iter().copied(),
+            &sid_i_list,
+            &commitment_list,
+            &[],
+        );
 
         // 12.4(b)
         // Bind DLog nonces to the transcript: if the same R1 state is processed
@@ -462,59 +476,92 @@ where
     fn process(self, messages: Self::Input) -> Result<Self::Output, Self::Error> {
         let messages = validate_input_messages(messages, self.params.n)?;
 
-        messages.iter().try_for_each(|msg| {
-            if msg.session_id != self.state.final_session_id {
-                return Err(KeygenError::InvalidParticipantSet);
-            }
+        // Per sender: verify the message and decrypt the ciphertext addressed
+        // to this party. The plaintext is needed here because the sender's
+        // round-1 commitment also binds the chain-code contribution inside it.
+        let plaintexts = messages
+            .iter()
+            .map(|msg| {
+                if msg.session_id != self.state.final_session_id {
+                    return Err(KeygenError::InvalidParticipantSet);
+                }
 
-            // 12.6(b)-i Verify commitments.
-            let party_id = msg.party_id();
-            let sid = &self.state.sid_i_list[party_id as usize];
-            let commitment = &self.state.commitment_list[party_id as usize];
-            let commit_hash =
-                hash_commitment(sid, party_id, &msg.big_a_i_poly, &msg.c_i_list, &msg.r_i);
-            let commit_cond = bool::from(commit_hash.ct_eq(commitment));
+                // Peer-supplied ciphertext list: exactly one entry per party, and
+                // every entry addressed from `msg.from_party` to its list index.
+                // Checked before any indexing so a malformed message is an error,
+                // not a panic.
+                if msg.c_i_list.len() != self.params.n as usize {
+                    return Err(KeygenError::InvalidMsgCount);
+                }
+                let well_addressed = msg.c_i_list.iter().enumerate().all(|(idx, c)| {
+                    c.sender_pid == msg.from_party && c.receiver_pid as usize == idx
+                });
+                if !well_addressed {
+                    return Err(KeygenError::InvalidParticipantSet);
+                }
 
-            // 12.6(b)-ii Verify DLog proofs
-            // Verify DLog proofs.
-            let dlog_sid = Sha256::new()
-                .chain(b"SL-EDDSA-DLOG-PROOF")
-                .chain(self.state.final_session_id.as_ref())
-                .chain((party_id as u32).to_be_bytes())
-                .chain(b"DLOG-PROOF-1-SID")
-                .finalize()
-                .into();
+                // Reject commitment points outside the prime-order subgroup
+                // (e.g. Ed25519 torsion), AUDIT-006.
+                if msg.big_a_i_poly.iter().any(|p| !p.is_valid_public_point()) {
+                    return Err(KeygenError::ProofError);
+                }
 
-            let dlog_cond = verfiy_dlog_proofs(
-                &msg.dlog_proofs_i,
-                &msg.big_a_i_poly,
-                &dlog_sid,
-                self.params.t,
-            );
+                let party_id = msg.party_id();
 
-            if !(dlog_cond && commit_cond) {
-                return Err(KeygenError::ProofError);
-            }
+                let encrypted_d_i = &msg.c_i_list[self.params.party_id as usize];
+                let sender_pubkey = find_enc_key(party_id, &self.params.party_enc_keys)
+                    .ok_or(KeygenError::InvalidPid)?;
+                let plaintext = Zeroizing::new(
+                    decrypt_message(&self.params.dec_key, sender_pubkey, encrypted_d_i)
+                        .ok_or(KeygenError::DecryptionError)?,
+                );
+                let chain_code_id: [u8; 32] = plaintext[32..].try_into().unwrap();
 
-            Ok::<(), KeygenError>(())
-        })?;
+                // 12.6(b)-i Verify commitments.
+                let sid = &self.state.sid_i_list[party_id as usize];
+                let commitment = &self.state.commitment_list[party_id as usize];
+                let commit_hash = hash_commitment(
+                    sid,
+                    party_id,
+                    &msg.big_a_i_poly,
+                    &msg.c_i_list,
+                    &msg.r_i,
+                    &chain_code_id,
+                );
+                let commit_cond = bool::from(commit_hash.ct_eq(commitment));
+
+                // 12.6(b)-ii Verify DLog proofs
+                // Verify DLog proofs.
+                let dlog_sid = Sha256::new()
+                    .chain(b"SL-EDDSA-DLOG-PROOF")
+                    .chain(self.state.final_session_id.as_ref())
+                    .chain((party_id as u32).to_be_bytes())
+                    .chain(b"DLOG-PROOF-1-SID")
+                    .finalize()
+                    .into();
+
+                let dlog_cond = verfiy_dlog_proofs(
+                    &msg.dlog_proofs_i,
+                    &msg.big_a_i_poly,
+                    &dlog_sid,
+                    self.params.t,
+                );
+
+                if !(dlog_cond && commit_cond) {
+                    return Err(KeygenError::ProofError);
+                }
+
+                Ok::<_, KeygenError>(plaintext)
+            })
+            .collect::<Result<Vec<_>, KeygenError>>()?;
 
         let mut d_i_vals = Vec::with_capacity(messages.len());
 
         let mut chain_code_sids: Vec<[u8; 32]> = Vec::with_capacity(messages.len());
 
         // 12.6(c)
-        for (party_id, msg) in messages.iter().enumerate() {
+        for (party_id, plaintext) in plaintexts.iter().enumerate() {
             let party_id = party_id as u8;
-
-            let encrypted_d_i = &msg.c_i_list[self.params.party_id as usize];
-            let sender_pubkey = find_enc_key(msg.party_id(), &self.params.party_enc_keys)
-                .ok_or(KeygenError::InvalidPid)?;
-
-            let plaintext = Zeroizing::new(
-                decrypt_message(&self.params.dec_key, sender_pubkey, encrypted_d_i)
-                    .ok_or(KeygenError::DecryptionError)?,
-            );
 
             // Decode the scalar from the bytes.
             let mut encoding = <G::Scalar as PrimeField>::Repr::default();
@@ -684,12 +731,19 @@ where
     }
 }
 
+/// Round-1 commitment of a party.
+///
+/// `chain_code_id` is the chain-code contribution the sender placed inside
+/// every per-recipient ciphertext. Binding it here makes a sender that
+/// encrypts different contributions to different recipients fail the check of
+/// at least one honest party, so all parties derive the same `root_chain_code`.
 fn hash_commitment<G: GroupElem>(
     session_id: &SessionId,
     party_id: u8,
     big_f_i_vec: &[G],
     ciphertexts: &[EncryptedData],
     r_i: &[u8; 32],
+    chain_code_id: &[u8; 32],
 ) -> HashBytes {
     let mut hasher = Sha256::new()
         .chain_update(b"SL-Keygen-Commitment")
@@ -702,6 +756,7 @@ fn hash_commitment<G: GroupElem>(
         sha2::Digest::update(&mut hasher, bytemuck::bytes_of(c));
     }
     sha2::Digest::update(&mut hasher, r_i);
+    sha2::Digest::update(&mut hasher, chain_code_id);
     hasher.finalize().into()
 }
 
@@ -1062,5 +1117,243 @@ mod test {
         run_dkg_session::<5, 10, ProjectivePoint>();
         run_dkg_session::<10, 10, ProjectivePoint>();
         run_dkg_session::<9, 20, ProjectivePoint>();
+    }
+}
+
+/// Tests with a malicious participant that rewrites its own round-1 state and
+/// re-commits to the rewritten data, so the commitment opens correctly.
+#[cfg(all(test, feature = "eddsa"))]
+mod adversarial {
+    use curve25519_dalek::EdwardsPoint;
+
+    use super::*;
+    use crate::keygen::utils::setup_keygen;
+
+    type G = EdwardsPoint;
+    type R1Party = KeygenParty<R1<G>, G>;
+    type R2Party = KeygenParty<R2, G>;
+
+    const ATTACKER: usize = 1;
+
+    /// Run round 0 of a 2-of-3 DKG for every party.
+    fn round0() -> Vec<(R1Party, KeygenMsg1)> {
+        setup_keygen::<G>(2, 3)
+            .map(|p| p.process(()).unwrap())
+            .collect()
+    }
+
+    /// Recompute the party's commitment after its state was rewritten.
+    fn recommit(p: &mut R1Party) -> KeygenMsg1 {
+        let commitment = hash_commitment(
+            &p.rand_params.session_id,
+            p.params.party_id,
+            &p.state.big_a_i.coeffs,
+            &p.state.c_i_j,
+            &p.rand_params.r_i,
+            &p.rand_params.chain_code_id,
+        );
+        p.state.commitment = commitment;
+
+        KeygenMsg1 {
+            from_party: p.params.party_id,
+            session_id: p.rand_params.session_id,
+            commitment,
+        }
+    }
+
+    /// Run round 1 for every party, all seeing the same round-1 messages.
+    fn round1(parties: Vec<(R1Party, KeygenMsg1)>) -> (Vec<R2Party>, Vec<KeygenMsg2<G>>) {
+        let msgs1: Vec<_> = parties.iter().map(|(_, m)| *m).collect();
+        parties
+            .into_iter()
+            .map(|(p, _)| p.process(msgs1.clone()).unwrap())
+            .unzip()
+    }
+
+    /// Run round 2 for every honest party and return their results.
+    fn honest_round2(
+        parties: Vec<R2Party>,
+        msgs2: &[KeygenMsg2<G>],
+    ) -> Vec<Result<Keyshare<G>, KeygenError>> {
+        parties
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| *idx != ATTACKER)
+            .map(|(_, p)| p.process(msgs2.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn short_ciphertext_list_is_rejected() {
+        let mut r1 = round0();
+        r1[ATTACKER].0.state.c_i_j.clear();
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidMsgCount)));
+        }
+    }
+
+    #[test]
+    fn long_ciphertext_list_is_rejected() {
+        let mut r1 = round0();
+        let extra = r1[ATTACKER].0.state.c_i_j[0];
+        r1[ATTACKER].0.state.c_i_j.push(extra);
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidMsgCount)));
+        }
+    }
+
+    #[test]
+    fn misaddressed_ciphertext_is_rejected() {
+        let mut r1 = round0();
+        r1[ATTACKER].0.state.c_i_j.swap(0, 2);
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidParticipantSet)));
+        }
+    }
+
+    #[test]
+    fn wrong_sender_pid_is_rejected() {
+        let mut r1 = round0();
+        r1[ATTACKER].0.state.c_i_j[0].sender_pid = 2;
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidParticipantSet)));
+        }
+    }
+
+    /// AUDIT-001: a sender that encrypts a different chain-code contribution
+    /// to one recipient must not make honest parties finish with different
+    /// `root_chain_code` values.
+    #[test]
+    fn chain_code_equivocation_is_detected() {
+        use rand::thread_rng;
+
+        const VICTIM: usize = 2;
+
+        let mut r1 = round0();
+        {
+            let a = &mut r1[ATTACKER].0;
+            let ek = find_enc_key(VICTIM as u8, &a.params.party_enc_keys)
+                .unwrap()
+                .clone();
+            let d = a
+                .rand_params
+                .polynomial
+                .evaluate_at(&<G as Group>::Scalar::from((VICTIM + 1) as u64));
+
+            let mut plaintext = [0u8; 64];
+            plaintext[..32].copy_from_slice(d.to_repr().as_ref());
+            plaintext[32..].copy_from_slice(&[0xAA; 32]);
+            assert_ne!(&plaintext[32..], &a.rand_params.chain_code_id);
+
+            a.state.c_i_j[VICTIM] = encrypt_message(
+                (&a.params.dec_key, a.params.party_id),
+                (&ek, VICTIM as u8),
+                &plaintext,
+                &mut thread_rng(),
+            )
+            .unwrap();
+        }
+        // The attacker commits to its real contribution, as it must commit to one value.
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        let results = honest_round2(r2, &msgs2);
+
+        // honest parties are 0 and 2; party 2 holds the diverging contribution.
+        assert!(results[0].is_ok());
+        assert!(matches!(results[1], Err(KeygenError::ProofError)));
+    }
+
+    /// Honest runs still agree on `root_chain_code` and public key.
+    #[test]
+    fn honest_parties_agree_on_chain_code() {
+        let (r2, msgs2) = round1(round0());
+        let shares: Vec<_> = r2
+            .into_iter()
+            .map(|p| p.process(msgs2.clone()).unwrap())
+            .collect();
+
+        assert!(shares
+            .iter()
+            .all(|s| s.root_chain_code == shares[0].root_chain_code
+                && s.public_key == shares[0].public_key));
+    }
+
+    /// AUDIT-005: a sender that shows different (individually valid)
+    /// round-1 commitments to different recipients must not get both
+    /// recipients to proceed on the same transcript.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn round1_commitment_equivocation_is_detected() {
+        const LEFT: usize = 0;
+        const RIGHT: usize = 2;
+
+        let mut r1 = round0();
+
+        // Second, equally valid opening of the attacker's state: same
+        // polynomial and session id, different blinding value r_i.
+        let mut alt = {
+            let mut bytes = vec![];
+            ciborium::into_writer(&r1[ATTACKER].0, &mut bytes).unwrap();
+            ciborium::from_reader::<R1Party, _>(bytes.as_slice()).unwrap()
+        };
+        alt.rand_params.r_i[0] ^= 0xff;
+        let alt_msg1 = recommit(&mut alt);
+
+        let honest_msgs1: Vec<_> = [LEFT, RIGHT].iter().map(|&i| r1[i].1).collect();
+        let view =
+            |attacker_msg: &KeygenMsg1| vec![honest_msgs1[0], *attacker_msg, honest_msgs1[1]];
+
+        let msgs_left = view(&r1[ATTACKER].1);
+        let msgs_right = view(&alt_msg1);
+
+        let (left, left_msg2) = r1.remove(LEFT).0.process(msgs_left.clone()).unwrap();
+        let (att_left, att_left_msg2) = r1.remove(0).0.process(msgs_left).unwrap();
+        let (right, right_msg2) = r1.remove(0).0.process(msgs_right.clone()).unwrap();
+        let (_att_right, att_right_msg2) = alt.process(msgs_right).unwrap();
+        drop(att_left);
+
+        // Each honest party sees its own side of the attacker's equivocation.
+        let to_left = vec![left_msg2.clone(), att_left_msg2, right_msg2.clone()];
+        let to_right = vec![left_msg2, att_right_msg2, right_msg2];
+
+        assert!(matches!(
+            left.process(to_left),
+            Err(KeygenError::InvalidParticipantSet)
+        ));
+        assert!(matches!(
+            right.process(to_right),
+            Err(KeygenError::InvalidParticipantSet)
+        ));
+    }
+
+    /// AUDIT-006: adding a torsion point to the Feldman coefficients must
+    /// not yield a torsioned group public key; honest parties abort.
+    #[test]
+    fn torsion_injection_in_dkg_is_rejected() {
+        use curve25519_dalek::constants::EIGHT_TORSION;
+
+        let mut r1 = round0();
+        for point in r1[ATTACKER].0.state.big_a_i.coeffs.iter_mut() {
+            *point += EIGHT_TORSION[1];
+        }
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::ProofError)));
+        }
     }
 }

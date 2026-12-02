@@ -29,7 +29,7 @@ pub mod reddsa;
 
 pub use types::*;
 
-use crate::common::utils::BaseMessage;
+use crate::common::utils::{BaseMessage, SessionId};
 
 pub(crate) fn validate_input_messages<M: BaseMessage>(
     mut msgs: Vec<M>,
@@ -56,4 +56,22 @@ pub(crate) fn validate_input_messages<M: BaseMessage>(
     msgs.sort_by_key(BaseMessage::party_id);
 
     Ok(msgs)
+}
+
+/// Reject any message whose session id differs from the receiver's final session id.
+///
+/// Round 2 messages are additionally bound through the DLog proof; round 3 partial
+/// signatures are bound to nothing else, so a stale or foreign `s_j` is rejected here and
+/// the offending sender is named.
+#[cfg(any(feature = "taproot", feature = "eddsa", feature = "redpallas"))]
+pub(crate) fn check_session_ids<'a>(
+    items: impl IntoIterator<Item = (u8, &'a SessionId)>,
+    expected: &SessionId,
+) -> Result<(), SignError> {
+    for (from_party, session_id) in items {
+        if session_id != expected {
+            return Err(SignError::InvalidSessionId(from_party));
+        }
+    }
+    Ok(())
 }

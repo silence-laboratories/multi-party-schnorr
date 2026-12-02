@@ -3,14 +3,14 @@
 
 use alloc::{vec, vec::Vec};
 
+use crate::crypto::calculate_final_session_id_pairs;
 use curve25519_dalek::{RistrettoPoint, Scalar};
 use elliptic_curve::Group;
 use rand::{CryptoRng, Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use sha2::{Digest, Sha256};
 use sl_mpc_mate::math::{GroupPolynomial, Polynomial};
-
-use crate::crypto::calculate_final_session_id_pairs;
+use zeroize::Zeroize;
 
 use super::{
     crypto::{
@@ -46,6 +46,8 @@ pub struct Context {
     party: Party,
 
     session_id: [u8; 32],
+    nonce_seed: [u8; 32],
+
     polynomial: Polynomial<RistrettoPoint>,
     r_i: [u8; 32],
     chain_code_id: [u8; 32],
@@ -75,6 +77,7 @@ impl Context {
         Ok(Self {
             party,
             session_id: rng.gen(),
+            nonce_seed: rng.gen(),
             polynomial: Polynomial::random(rng, (t - 1) as usize),
             r_i: rng.gen(),
             chain_code_id: rng.gen(),
@@ -190,10 +193,11 @@ impl Context {
         // that can be replayed across different participant SID sets.
         let nonce_seed: [u8; 32] = Sha256::new()
             .chain_update(b"SL-VRF-DKG-DLog-Nonce")
-            .chain_update(self.session_id)
+            .chain_update(self.nonce_seed)
             .chain_update(final_sid)
             .finalize()
             .into();
+        self.nonce_seed.zeroize();
         let mut proof_rng = ChaCha20Rng::from_seed(nonce_seed);
 
         let dlog_proofs: Vec<DLogProof> = self

@@ -15,6 +15,7 @@ use sl_mpc_mate::math::Polynomial;
 #[cfg(feature = "vrf")]
 use sl_mpc_mate::math::GroupPolynomial;
 
+use crate::common::traits::ValidPoint;
 use crate::{
     common::ser,
     keygen::{KeyRefreshData, KeygenError},
@@ -72,9 +73,9 @@ pub fn get_lagrange_coeff<G: Group>(
     party_ids: impl IntoIterator<Item = u8>,
 ) -> G::Scalar {
     let mut coeff = G::Scalar::ONE;
-    let x_i = G::Scalar::from((my_party_id + 1) as u64);
+    let x_i = G::Scalar::from(u64::from(*my_party_id) + 1);
     for party_id in party_ids {
-        let x_j = G::Scalar::from((party_id + 1) as u64);
+        let x_j = G::Scalar::from(u64::from(party_id) + 1);
         if x_i.ct_ne(&x_j).into() {
             let sub = x_j - x_i;
 
@@ -85,7 +86,7 @@ pub fn get_lagrange_coeff<G: Group>(
     coeff
 }
 
-pub fn schnorr_split_private_key<G: Group + GroupEncoding, R: CryptoRng + RngCore>(
+pub fn schnorr_split_private_key<G: Group + GroupEncoding + ValidPoint, R: CryptoRng + RngCore>(
     private_key: &G::Scalar,
     t: u8,
     n: u8,
@@ -124,7 +125,10 @@ where
 }
 
 /// Split the private keys into shares,
-pub fn schnorr_split_private_key_with_lost<G: Group + GroupEncoding, R: CryptoRng + RngCore>(
+pub fn schnorr_split_private_key_with_lost<
+    G: Group + GroupEncoding + ValidPoint,
+    R: CryptoRng + RngCore,
+>(
     private_key: &G::Scalar,
     t: u8,
     n: u8,
@@ -226,5 +230,20 @@ mod tests {
 
         combine_shares::<EdwardsPoint>(&pid_list, &d_i_list, sample[0].public_key())
             .expect("Combine shares failed");
+    }
+
+    #[test]
+    fn lagrange_coeff_handles_party_id_255() {
+        use super::get_lagrange_coeff;
+        use curve25519_dalek::Scalar;
+
+        // id 255 has evaluation point 256; it must not wrap to 0 (AUDIT-008).
+        let c = get_lagrange_coeff::<EdwardsPoint>(&0, [0u8, 255]);
+        let expected = Scalar::from(256u64) * (Scalar::from(256u64) - Scalar::ONE).invert();
+        assert_eq!(c, expected);
+
+        let c = get_lagrange_coeff::<EdwardsPoint>(&255, [0u8, 255]);
+        let expected = Scalar::ONE * (Scalar::ONE - Scalar::from(256u64)).invert();
+        assert_eq!(c, expected);
     }
 }
