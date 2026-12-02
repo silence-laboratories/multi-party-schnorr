@@ -4,6 +4,12 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- AUDIT-207: `eval::Context::with_purpose`. The output becomes
+  `RO("SL-VRF-Output" ‖ purpose ‖ output_bits ‖ z)` and the purpose is part of the round-0
+  consistency hash (a mixed quorum aborts). The default output (`RO(z)`) is unchanged. The serde
+  layout of `eval::Context` gains a `purpose` field.
 ### Fixed
 
 - AUDIT-206: Lagrange / evaluation-point arithmetic widens party ids to `u64` before adding 1

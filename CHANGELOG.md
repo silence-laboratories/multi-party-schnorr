@@ -6,6 +6,10 @@
 
 ### Added
 
+- `HardDeriveParty::new_domain_separated` and `VrfParty::with_purpose` (AUDIT-207): opt-in purpose
+  label for the VRF output. `HardDeriveParty::new` is unchanged; derived keys of
+  `new_domain_separated` differ from `new`, and a quorum that mixes the two aborts with a
+  consistency-hash mismatch.
 - RedPallas orchestrator-sampled rerand helpers in [`keygen::rerandomize`](src/keygen/rerandomize.rs):
   [`apply_alpha`](src/keygen/rerandomize.rs) / [`apply_alpha_bytes`](src/keygen/rerandomize.rs),
   [`decode_alpha`](src/keygen/rerandomize.rs), [`derive_rk`](src/keygen/rerandomize.rs),

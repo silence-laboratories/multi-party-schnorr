@@ -95,6 +95,8 @@ Enable with the `vrf` Cargo feature (implies `eddsa`, [`sl-mpc-derive`](./crates
 - [`HardDeriveParty`](./src/vrf/hard_derivation.rs) and [`keyshare_after_hard_derive`](./src/vrf/hard_derivation.rs)
 - Ed25519 aliases: `MpcDeriveInitEd25519`, `HardDerivePartyEd25519` (with `eddsa` + `vrf`)
 
+**One VRF key per purpose.** `HardDeriveParty::new` uses the plain VRF output `RO(z)`, so a plain VRF evaluation of the same bytes (same output length) on the same VRF key equals the hard-derivation secret: never publish VRF outputs from a key that is also used for hard derivation. `HardDeriveParty::new_domain_separated` binds the output to a purpose label and removes the overlap; derived keys differ from `new`, and every party in the quorum must use the same constructor. VRF evaluation always needs exactly `t` participants.
+
 
 ### Feature Flags
 
