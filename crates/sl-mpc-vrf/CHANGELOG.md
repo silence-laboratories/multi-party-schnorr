@@ -6,6 +6,10 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ### Fixed
 
+- AUDIT-202: VRF DKG `final_sid` now covers every sender's round-1 commitment
+  (`SL-VRF-DKG-Commitments`). A dealer that sends different commitments to different parties can
+  no longer make honest parties finish with different keys: they derive different session ids and
+  reject each other's round-2 messages. **Wire-incompatible** with earlier pre-releases.
 - VRF eval [`Context::round0_in`](src/eval/context.rs) rejects re-entry once `round0_complete`
   is set (was checking only `msg0_generated`), closing a DH-tuple proof nonce-reuse path that
   could extract `λ_j · d_j`.

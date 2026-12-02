@@ -178,7 +178,13 @@ impl Context {
             .iter()
             .map(|m| (m.from_party, m.session_id))
             .collect();
-        let final_sid = calculate_final_session_id_pairs(pairs, &[]);
+        // Bind every sender's round-1 commitment into the final session id, so two
+        // parties that received different commitments from one sender derive different
+        // ids and reject each other's round-2 messages.
+        let mut extra: Vec<&[u8]> = Vec::with_capacity(n + 1);
+        extra.push(b"SL-VRF-DKG-Commitments");
+        extra.extend(commitment_list.iter().map(|c| c.as_slice()));
+        let final_sid = calculate_final_session_id_pairs(pairs, &extra);
 
         let dlog_sid: [u8; 32] = Sha256::new()
             .chain_update(b"SL-EDDSA-DLOG-PROOF")
@@ -417,6 +423,9 @@ mod tests {
 
     use super::test_support::{init_states, vrf_dkg_inner};
     use super::VrfKeyshare;
+    use super::{Context, Party};
+    use crate::dkg::VrfKeygenMsg2;
+    use alloc::vec;
 
     fn assert_shared_vrf_state(shares: &[VrfKeyshare]) {
         let reference = &shares[0];
@@ -515,5 +524,38 @@ mod tests {
                 assert_eq!(err, super::VrfKeygenError::ProofError)
             }
         }
+    }
+
+    #[test]
+    fn vrf_dkg_rejects_round1_equivocation() {
+        let mut rng = rand::thread_rng();
+        let mut a0 = Context::new(Party::new(3, 2, 0), &mut rng).unwrap();
+        let mut b0 = Context::new(Party::new(3, 2, 0), &mut rng).unwrap();
+        // Malicious dealer: same session id, different polynomial and commitment.
+        b0.session_id = a0.session_id;
+        let mut p1 = Context::new(Party::new(3, 2, 1), &mut rng).unwrap();
+        let mut p2 = Context::new(Party::new(3, 2, 2), &mut rng).unwrap();
+
+        let ma = a0.round1_out(&mut rng).unwrap();
+        let mb = b0.round1_out(&mut rng).unwrap();
+        let m1 = p1.round1_out(&mut rng).unwrap();
+        let m2 = p2.round1_out(&mut rng).unwrap();
+        assert_ne!(ma.commitment, mb.commitment);
+
+        // Party 1 sees the dealer's first commitment, party 2 sees the second.
+        let view_a = vec![ma, m1, m2];
+        let view_b = vec![mb, m1, m2];
+        let out_a0 = a0.round1_in(&mut rng, view_a.clone()).unwrap();
+        let out_b0 = b0.round1_in(&mut rng, view_b.clone()).unwrap();
+        let out_p1 = p1.round1_in(&mut rng, view_a).unwrap();
+        let out_p2 = p2.round1_in(&mut rng, view_b).unwrap();
+
+        let pick = |outs: [&Vec<VrfKeygenMsg2>; 3], to: u8| -> Vec<VrfKeygenMsg2> {
+            outs.iter()
+                .map(|o| o.iter().find(|m| m.to_party == to).unwrap().clone())
+                .collect()
+        };
+        assert!(p1.round2_in(pick([&out_a0, &out_p1, &out_p2], 1)).is_err());
+        assert!(p2.round2_in(pick([&out_b0, &out_p1, &out_p2], 2)).is_err());
     }
 }
