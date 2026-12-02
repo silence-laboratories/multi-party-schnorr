@@ -70,6 +70,11 @@
   (`InvalidDigest`, `InvalidKeyDerivation`, `InvalidThreshold`) instead of panicking on a
   tampered persisted state (message that is not 32 bytes, identity public key, empty
   participant list).
+- AUDIT-013: signing rounds 2 and 3 compare the `session_id` of every `SignMsg2` /
+  `SignMsg3` with the receiver's final session id and return the new
+  `SignError::InvalidSessionId(party)`. A stale or foreign partial signature is rejected
+  early and the sender is named. A malicious but in-session partial signature still surfaces
+  as `InvalidSignature` (per-party verification is not implemented).
 
 ## [1.3.0-pre.6] - 2026-06-26
 

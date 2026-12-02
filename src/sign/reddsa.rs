@@ -18,6 +18,7 @@ use crate::common::redpallas::RedPallasPoint;
 use crate::common::traits::Round;
 
 use super::{
+    check_session_ids,
     messages::{SignComplete, SignMsg3},
     validate_input_messages, PartialSign, SignError, SignReady,
 };
@@ -90,6 +91,10 @@ impl Round for PartialSign<RedPallasPoint> {
 
     fn process(self, messages: Self::Input) -> Result<Self::Output, Self::Error> {
         let messages = validate_input_messages(messages, &self.pid_list)?;
+        check_session_ids(
+            messages.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.session_id,
+        )?;
         let mut s = self.s_i;
         for msg in messages {
             if msg.from_party == self.party_id {

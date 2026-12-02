@@ -33,7 +33,7 @@ use crate::{
         DLogProof, Legacy, SoftDeriveChildHmac,
     },
     keygen::Keyshare,
-    sign::validate_input_messages,
+    sign::{check_session_ids, validate_input_messages},
 };
 
 #[cfg(feature = "serde")]
@@ -601,6 +601,10 @@ impl Round for SignerParty<R2<EdwardsPoint>, EdwardsPoint> {
 
     fn process(self, msgs: Self::Input) -> Result<Self::Output, Self::Error> {
         let msgs = validate_input_messages(msgs, &self.state.pid_list)?;
+        check_session_ids(
+            msgs.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.state.final_session_id,
+        )?;
 
         let mut big_r_i = self.state.big_r_i;
         let participants = msgs.len();
@@ -689,6 +693,10 @@ impl Round for SignerParty<R2<k256::ProjectivePoint>, k256::ProjectivePoint> {
 
     fn process(self, msgs: Self::Input) -> Result<Self::Output, Self::Error> {
         let msgs = validate_input_messages(msgs, &self.state.pid_list)?;
+        check_session_ids(
+            msgs.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.state.final_session_id,
+        )?;
 
         let mut big_r_i = self.state.big_r_i;
         let participants = msgs.len();
@@ -779,6 +787,10 @@ impl Round for SignerParty<R2<RedPallasPoint>, RedPallasPoint> {
 
     fn process(self, msgs: Self::Input) -> Result<Self::Output, Self::Error> {
         let msgs = validate_input_messages(msgs, &self.state.pid_list)?;
+        check_session_ids(
+            msgs.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.state.final_session_id,
+        )?;
 
         let mut big_r_i = self.state.big_r_i;
         let participants = msgs.len();

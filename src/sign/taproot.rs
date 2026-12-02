@@ -148,6 +148,10 @@ impl Round for PartialSign<ProjectivePoint> {
     fn process(self, messages: Self::Input) -> Result<Self::Output, Self::Error> {
         use elliptic_curve::point::AffineCoordinates;
         let messages = validate_input_messages(messages, &self.pid_list)?;
+        check_session_ids(
+            messages.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.session_id,
+        )?;
         let mut s = self.s_i;
 
         for msg in messages {

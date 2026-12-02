@@ -146,6 +146,10 @@ pub enum SignError {
     #[error("Invalid DLog proof from party {0}")]
     InvalidDLogProof(u8),
 
+    /// A round message carries a session id that differs from ours
+    #[error("Invalid session id from party {0}")]
+    InvalidSessionId(u8),
+
     /// Math error
     #[error("Math error: {0}")]
     MathError(String),
