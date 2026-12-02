@@ -16,6 +16,23 @@ use crate::{
     keygen::{KeyRefreshData, KeygenError, KeygenMsg1, KeygenMsg2, KeygenParty, R0, R1, R2},
 };
 
+/// Errors of the keygen session helpers.
+///
+/// # Storage requirements
+///
+/// The helpers cannot detect rollback, replay or tampering of a persisted state blob. The
+/// caller's `encrypt_state` / storage must provide:
+///
+/// - authenticated encryption that covers the associated data (`hdr || messages`) as well
+///   as the payload; the `server_round*_decode_server_message` functions parse that
+///   associated data **before** it is authenticated by the caller's decryption, so
+///   decrypt-and-verify the blob first;
+/// - single-use semantics: a state blob must be consumed (deleted or version-checked) when
+///   it is processed, and must be bound to a state identifier, so an older blob cannot be
+///   fed again with different inbound messages (see the single-use contract on
+///   `SignerParty`).
+///
+/// The helpers are hard-wired to a 2-of-3 setup.
 #[derive(Debug)]
 pub enum SessionError {
     InvalidPartyId,
@@ -28,6 +45,16 @@ pub enum SessionError {
 
 const N: u8 = 3;
 const T: u8 = 2;
+
+/// Store the little-endian payload offset in bytes `2..4` of the state header.
+///
+/// An offset that does not fit in `u16` is an encoding error; it must never be truncated,
+/// because the offset separates associated data from the encrypted payload.
+fn write_offset(buffer: &mut [u8], offset: usize) -> Result<(), SessionError> {
+    let offset = u16::try_from(offset).map_err(|_| SessionError::Encode)?;
+    buffer[2..4].copy_from_slice(&offset.to_le_bytes());
+    Ok(())
+}
 
 const ROUND1: u8 = 1;
 const ROUND2: u8 = 2;
@@ -53,6 +80,8 @@ impl From<KeygenError> for SessionError {
 /// `encrypt_state` is responsible for encrypting and persisting the
 /// state. It is assumed that caller will use AEAD and store the state
 /// blob in following format: ad | encrypted payload | tag.
+///
+/// `seed` must be fresh, secret and never reused (see [`KeygenParty::new`]).
 ///
 /// Returns `SessionError` on invalid party ID, encoding failure, or
 /// underlying keygen errors.
@@ -94,7 +123,7 @@ where
 
     let offset = buffer.len();
 
-    buffer[2..4].copy_from_slice(&(offset as u16).to_le_bytes());
+    write_offset(&mut buffer, offset)?;
 
     ciborium::into_writer(&p1, &mut *buffer).map_err(|_| SessionError::Encode)?;
 
@@ -187,7 +216,7 @@ where
 
     let offset = buffer.len();
 
-    buffer[2..4].copy_from_slice(&(offset as u16).to_le_bytes());
+    write_offset(&mut buffer, offset)?;
 
     ciborium::into_writer(&p2, &mut *buffer).map_err(|_| SessionError::Encode)?;
 
@@ -284,7 +313,7 @@ where
 
             let offset = buffer.len();
 
-            buffer[2..4].copy_from_slice(&(offset as u16).to_le_bytes());
+            write_offset(&mut buffer, offset)?;
 
             ciborium::into_writer(&p2, &mut *buffer).map_err(|_| SessionError::Encode)?;
 
@@ -504,5 +533,21 @@ mod tests {
         use crate::common::redpallas::RedPallasPoint;
 
         server_session::<RedPallasPoint>();
+    }
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::*;
+
+    #[test]
+    fn write_offset_rejects_values_above_u16() {
+        let mut buf = [0u8; 4];
+        assert!(write_offset(&mut buf, 0xffff).is_ok());
+        assert_eq!(&buf[2..4], &[0xff, 0xff]);
+        assert!(matches!(
+            write_offset(&mut buf, 0x1_0000),
+            Err(SessionError::Encode)
+        ));
     }
 }

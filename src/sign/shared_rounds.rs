@@ -28,12 +28,12 @@ use ff::Field;
 use crate::{
     common::{
         get_lagrange_coeff,
-        traits::{GroupElem, Round, ScalarReduce},
-        utils::{calculate_final_session_id, HashBytes, SessionId},
+        traits::{GroupElem, Round, ScalarReduce, ValidPoint},
+        utils::{calculate_final_session_id_with_commitments, HashBytes, SessionId},
         DLogProof, Legacy, SoftDeriveChildHmac,
     },
     keygen::Keyshare,
-    sign::validate_input_messages,
+    sign::{check_session_ids, validate_input_messages},
 };
 
 #[cfg(feature = "serde")]
@@ -41,6 +41,8 @@ use crate::common::ser::Serializable;
 
 #[cfg(feature = "serde")]
 use crate::common::utils::serde_point;
+
+use zeroize::Zeroize;
 
 use super::{
     messages::{SignMsg1, SignMsg2},
@@ -57,7 +59,7 @@ use super::{
 )]
 struct Params<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     party_id: u8,
     threshold: u8,
@@ -69,7 +71,42 @@ where
     shamir_share: G::Scalar,
 }
 
-/// Signer party
+/// Manual `Zeroize` for `Params`: the shamir share and additive offset are
+/// secret, the derived public key is public, so only the scalar fields are
+/// overwritten (with the zero scalar) and the message buffer is zeroised.
+impl<G: Group + GroupEncoding + ValidPoint> Zeroize for Params<G> {
+    fn zeroize(&mut self) {
+        self.shamir_share = G::Scalar::default();
+        self.additive_offset = G::Scalar::default();
+        self.message.zeroize();
+    }
+}
+
+/// Zeroise `Params` on drop (covers `Err` returns from `process(self)`,
+/// which consumes the party and then drops it).
+impl<G: Group + GroupEncoding + ValidPoint> Drop for Params<G> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+/// Signer party — see [`SignEntropy`] for the single-use contract.
+///
+/// Every `SignerParty` value holds the nonce share `k_i` inside
+/// [`SignEntropy`]. `process(self)` consumes the value and the entropy is
+/// zeroised on drop, including on error returns. That does **not** protect
+/// against a host serialising the state, processing it once, and then
+/// processing the same serialised blob again: each `process` consumes its
+/// own deserialised copy, while the nonce `k_i`, its commitment and `R_i`
+/// are identical in both copies. With different inbound round-1 messages
+/// the two runs yield `s_i = k_i + e * d'` and `s_i' = k_i + e' * d'`, from
+/// which a co-signer recovers `d' = (s_i - s_i') / (e - e')`.
+///
+/// Hosts must therefore treat signing states as single-use: never persist
+/// a serialised state and re-run it, and if persistence across process
+/// boundaries is unavoidable, use single-use, rollback-protected storage
+/// (delete-on-read, monotonic sequence numbers or equivalent) and delete
+/// the blob after processing.
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -80,7 +117,7 @@ where
 )]
 pub struct SignerParty<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     params: Params<G>,
     pub(crate) rand_params: SignEntropy<G>,
@@ -95,7 +132,7 @@ pub struct R0;
 
 /// Round 1 state of Signer party
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct R1<G: Group + GroupEncoding> {
+pub struct R1<G: Group + GroupEncoding + ValidPoint> {
     #[cfg_attr(feature = "serde", serde(with = "serde_point"))]
     big_r_i: G,
     commitment_r_i: [u8; 32],
@@ -104,7 +141,7 @@ pub struct R1<G: Group + GroupEncoding> {
 /// Round 2 state of Signer party
 /// State before processing all SignMsg2 messages
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct R2<G: Group + GroupEncoding> {
+pub struct R2<G: Group + GroupEncoding + ValidPoint> {
     final_session_id: SessionId,
     #[cfg_attr(feature = "serde", serde(with = "serde_point"))]
     big_r_i: G,
@@ -119,8 +156,8 @@ pub struct R2<G: Group + GroupEncoding> {
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(bound(
-        serialize = "G: Group + GroupEncoding, G::Scalar: Serializable",
-        deserialize = "G: Group + GroupEncoding, G::Scalar: Serializable"
+        serialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable",
+        deserialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable"
     ))
 )]
 pub struct SignReady<G: Group> {
@@ -141,8 +178,8 @@ pub struct SignReady<G: Group> {
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(bound(
-        serialize = "G: Group + GroupEncoding, G::Scalar: Serializable",
-        deserialize = "G: Group + GroupEncoding, G::Scalar: Serializable"
+        serialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable",
+        deserialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable"
     ))
 )]
 pub struct PartialSign<G: Group> {
@@ -160,6 +197,11 @@ pub struct PartialSign<G: Group> {
 #[cfg(feature = "eddsa")]
 impl SignerParty<R0, EdwardsPoint> {
     /// Create a new signer party ([`Legacy`] soft-derivation HMAC layout).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied (for example a hardened
+    /// component). Use [`Self::try_new`] to handle untrusted paths.
     pub fn new<R: CryptoRng + RngCore>(
         keyshare: Arc<Keyshare<EdwardsPoint>>,
         message: Vec<u8>,
@@ -169,7 +211,24 @@ impl SignerParty<R0, EdwardsPoint> {
         Self::new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
     }
 
+    /// Fallible variant of [`Self::new`]: returns
+    /// [`SignError::InvalidKeyDerivation`] instead of panicking when the
+    /// derivation path cannot be applied.
+    pub fn try_new<R: CryptoRng + RngCore>(
+        keyshare: Arc<Keyshare<EdwardsPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError> {
+        Self::try_new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
+    }
+
     /// Create a new signer party with an explicit soft-derivation HMAC format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied. Use
+    /// [`Self::try_new_with_format`] to handle untrusted paths.
     pub fn new_with_format<R, F>(
         keyshare: Arc<Keyshare<EdwardsPoint>>,
         message: Vec<u8>,
@@ -180,10 +239,26 @@ impl SignerParty<R0, EdwardsPoint> {
         R: CryptoRng + RngCore,
         F: SoftDeriveChildHmac<EdwardsPoint>,
     {
-        let (additive_offset, derived_public_key) =
-            keyshare.derive_with_offset::<F>(&derivation_path).unwrap();
+        Self::try_new_with_format::<R, F>(keyshare, message, derivation_path, rng)
+            .expect("derivation path cannot be applied to this keyshare")
+    }
 
-        Self {
+    /// Fallible variant of [`Self::new_with_format`].
+    pub fn try_new_with_format<R, F>(
+        keyshare: Arc<Keyshare<EdwardsPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError>
+    where
+        R: CryptoRng + RngCore,
+        F: SoftDeriveChildHmac<EdwardsPoint>,
+    {
+        let (additive_offset, derived_public_key) = keyshare
+            .derive_with_offset::<F>(&derivation_path)
+            .map_err(|_| SignError::InvalidKeyDerivation)?;
+
+        Ok(Self {
             params: Params {
                 party_id: keyshare.party_id(),
                 threshold: keyshare.threshold,
@@ -197,13 +272,18 @@ impl SignerParty<R0, EdwardsPoint> {
             final_session_id: keyshare.final_session_id,
             rand_params: SignEntropy::generate(rng),
             state: R0,
-        }
+        })
     }
 }
 
 #[cfg(feature = "taproot")]
 impl SignerParty<R0, k256::ProjectivePoint> {
     /// Create a new signer party ([`Legacy`] soft-derivation HMAC layout).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied (for example a hardened
+    /// component). Use [`Self::try_new`] to handle untrusted paths.
     pub fn new<R: CryptoRng + RngCore>(
         keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
         message: [u8; 32],
@@ -213,7 +293,24 @@ impl SignerParty<R0, k256::ProjectivePoint> {
         Self::new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
     }
 
+    /// Fallible variant of [`Self::new`]: returns
+    /// [`SignError::InvalidKeyDerivation`] instead of panicking when the
+    /// derivation path cannot be applied.
+    pub fn try_new<R: CryptoRng + RngCore>(
+        keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
+        message: [u8; 32],
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError> {
+        Self::try_new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
+    }
+
     /// Create a new signer party with an explicit soft-derivation HMAC format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied. Use
+    /// [`Self::try_new_with_format`] to handle untrusted paths.
     pub fn new_with_format<R, F>(
         keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
         message: [u8; 32],
@@ -224,10 +321,26 @@ impl SignerParty<R0, k256::ProjectivePoint> {
         R: CryptoRng + RngCore,
         F: SoftDeriveChildHmac<k256::ProjectivePoint>,
     {
-        let (additive_offset, derived_public_key) =
-            keyshare.derive_with_offset::<F>(&derivation_path).unwrap();
+        Self::try_new_with_format::<R, F>(keyshare, message, derivation_path, rng)
+            .expect("derivation path cannot be applied to this keyshare")
+    }
 
-        Self {
+    /// Fallible variant of [`Self::new_with_format`].
+    pub fn try_new_with_format<R, F>(
+        keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
+        message: [u8; 32],
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError>
+    where
+        R: CryptoRng + RngCore,
+        F: SoftDeriveChildHmac<k256::ProjectivePoint>,
+    {
+        let (additive_offset, derived_public_key) = keyshare
+            .derive_with_offset::<F>(&derivation_path)
+            .map_err(|_| SignError::InvalidKeyDerivation)?;
+
+        Ok(Self {
             params: Params {
                 party_id: keyshare.party_id(),
                 threshold: keyshare.threshold,
@@ -241,13 +354,18 @@ impl SignerParty<R0, k256::ProjectivePoint> {
             final_session_id: keyshare.final_session_id,
             rand_params: SignEntropy::generate(rng),
             state: R0,
-        }
+        })
     }
 }
 
 #[cfg(feature = "redpallas")]
 impl SignerParty<R0, RedPallasPoint> {
     /// Create a new signer party (RedDSA / RedPallas, [`Legacy`] soft-derivation HMAC layout).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied (for example a hardened
+    /// component). Use [`Self::try_new`] to handle untrusted paths.
     pub fn new<R: CryptoRng + RngCore>(
         keyshare: Arc<Keyshare<RedPallasPoint>>,
         message: Vec<u8>,
@@ -257,7 +375,24 @@ impl SignerParty<R0, RedPallasPoint> {
         Self::new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
     }
 
+    /// Fallible variant of [`Self::new`]: returns
+    /// [`SignError::InvalidKeyDerivation`] instead of panicking when the
+    /// derivation path cannot be applied.
+    pub fn try_new<R: CryptoRng + RngCore>(
+        keyshare: Arc<Keyshare<RedPallasPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError> {
+        Self::try_new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
+    }
+
     /// Create a new signer party with an explicit soft-derivation HMAC format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied. Use
+    /// [`Self::try_new_with_format`] to handle untrusted paths.
     pub fn new_with_format<R, F>(
         keyshare: Arc<Keyshare<RedPallasPoint>>,
         message: Vec<u8>,
@@ -268,10 +403,26 @@ impl SignerParty<R0, RedPallasPoint> {
         R: CryptoRng + RngCore,
         F: SoftDeriveChildHmac<RedPallasPoint>,
     {
-        let (additive_offset, derived_public_key) =
-            keyshare.derive_with_offset::<F>(&derivation_path).unwrap();
+        Self::try_new_with_format::<R, F>(keyshare, message, derivation_path, rng)
+            .expect("derivation path cannot be applied to this keyshare")
+    }
 
-        Self {
+    /// Fallible variant of [`Self::new_with_format`].
+    pub fn try_new_with_format<R, F>(
+        keyshare: Arc<Keyshare<RedPallasPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError>
+    where
+        R: CryptoRng + RngCore,
+        F: SoftDeriveChildHmac<RedPallasPoint>,
+    {
+        let (additive_offset, derived_public_key) = keyshare
+            .derive_with_offset::<F>(&derivation_path)
+            .map_err(|_| SignError::InvalidKeyDerivation)?;
+
+        Ok(Self {
             params: Params {
                 party_id: keyshare.party_id(),
                 threshold: keyshare.threshold,
@@ -285,7 +436,7 @@ impl SignerParty<R0, RedPallasPoint> {
             final_session_id: keyshare.final_session_id,
             rand_params: SignEntropy::generate(rng),
             state: R0,
-        }
+        })
     }
 }
 
@@ -374,6 +525,25 @@ where
             return Err(SignError::InvalidParticipantSet);
         }
 
+        // Per-party session ids are random; a repeated one means a copied or replayed
+        // round-1 message (AUDIT-018).
+        {
+            let mut sids = sid_list.clone();
+            sids.sort_unstable();
+            sids.dedup();
+            if sids.len() != sid_list.len() {
+                return Err(SignError::DuplicateSessionId);
+            }
+        }
+
+        // Every participant id must name a party of this keyshare (AUDIT-008).
+        if party_ids
+            .iter()
+            .any(|&pid| pid >= self.params.total_parties)
+        {
+            return Err(SignError::InvalidParticipantSet);
+        }
+
         // Check if the number of parties is within the threshold
         if party_ids.len() < self.params.threshold as usize
             || party_ids.len() > self.params.total_parties as usize
@@ -381,9 +551,10 @@ where
             return Err(SignError::InvalidParticipantSet);
         }
 
-        let final_sid = calculate_final_session_id(
+        let final_sid = calculate_final_session_id_with_commitments(
             party_ids.iter().copied(),
             &sid_list,
+            &commitment_list,
             #[cfg(feature = "keyshare-session-id")]
             &[&self.params.message, &self.final_session_id],
             #[cfg(not(feature = "keyshare-session-id"))]
@@ -441,6 +612,10 @@ impl Round for SignerParty<R2<EdwardsPoint>, EdwardsPoint> {
 
     fn process(self, msgs: Self::Input) -> Result<Self::Output, Self::Error> {
         let msgs = validate_input_messages(msgs, &self.state.pid_list)?;
+        check_session_ids(
+            msgs.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.state.final_session_id,
+        )?;
 
         let mut big_r_i = self.state.big_r_i;
         let participants = msgs.len();
@@ -459,7 +634,7 @@ impl Round for SignerParty<R2<EdwardsPoint>, EdwardsPoint> {
             let msg_big_r_i = EdwardsPoint::from_bytes(&encoding)
                 .into_option()
                 .ok_or(SignError::InvalidBigRi)?;
-            if msg_big_r_i.is_identity().into() {
+            if msg_big_r_i.is_identity().into() || !msg_big_r_i.is_valid_public_point() {
                 return Err(SignError::InvalidBigRi);
             }
 
@@ -509,7 +684,9 @@ impl Round for SignerParty<R2<EdwardsPoint>, EdwardsPoint> {
             pid_list: self.state.pid_list,
             public_key: self.params.derived_public_key,
             session_id: self.state.final_session_id,
-            message: self.params.message,
+            // `Params` implements `Drop` (zeroise on drop), so its fields
+            // cannot be moved out; clone the message instead.
+            message: self.params.message.clone(),
             k_i: self.rand_params.k_i,
             party_id: self.params.party_id,
         };
@@ -527,6 +704,10 @@ impl Round for SignerParty<R2<k256::ProjectivePoint>, k256::ProjectivePoint> {
 
     fn process(self, msgs: Self::Input) -> Result<Self::Output, Self::Error> {
         let msgs = validate_input_messages(msgs, &self.state.pid_list)?;
+        check_session_ids(
+            msgs.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.state.final_session_id,
+        )?;
 
         let mut big_r_i = self.state.big_r_i;
         let participants = msgs.len();
@@ -597,7 +778,9 @@ impl Round for SignerParty<R2<k256::ProjectivePoint>, k256::ProjectivePoint> {
             pid_list: self.state.pid_list,
             public_key: self.params.derived_public_key,
             session_id: self.state.final_session_id,
-            message: self.params.message,
+            // `Params` implements `Drop` (zeroise on drop), so its fields
+            // cannot be moved out; clone the message instead.
+            message: self.params.message.clone(),
             k_i: self.rand_params.k_i,
             party_id: self.params.party_id,
         };
@@ -615,6 +798,10 @@ impl Round for SignerParty<R2<RedPallasPoint>, RedPallasPoint> {
 
     fn process(self, msgs: Self::Input) -> Result<Self::Output, Self::Error> {
         let msgs = validate_input_messages(msgs, &self.state.pid_list)?;
+        check_session_ids(
+            msgs.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.state.final_session_id,
+        )?;
 
         let mut big_r_i = self.state.big_r_i;
         let participants = msgs.len();
@@ -683,7 +870,9 @@ impl Round for SignerParty<R2<RedPallasPoint>, RedPallasPoint> {
             pid_list: self.state.pid_list,
             public_key: self.params.derived_public_key,
             session_id: self.state.final_session_id,
-            message: self.params.message,
+            // `Params` implements `Drop` (zeroise on drop), so its fields
+            // cannot be moved out; clone the message instead.
+            message: self.params.message.clone(),
             k_i: self.rand_params.k_i,
             party_id: self.params.party_id,
         };
@@ -692,7 +881,7 @@ impl Round for SignerParty<R2<RedPallasPoint>, RedPallasPoint> {
     }
 }
 
-fn hash_commitment_r_i<G: Group + GroupEncoding>(
+fn hash_commitment_r_i<G: Group + GroupEncoding + ValidPoint>(
     session_id: &SessionId,
     party_id: u8,
     big_r_i: &G,
@@ -708,7 +897,7 @@ fn hash_commitment_r_i<G: Group + GroupEncoding>(
         .into()
 }
 
-fn verify_commitment_r_i<G: Group + GroupEncoding>(
+fn verify_commitment_r_i<G: Group + GroupEncoding + ValidPoint>(
     sid: &SessionId,
     pid: u8,
     big_r_i: &G,

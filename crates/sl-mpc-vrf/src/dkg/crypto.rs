@@ -162,9 +162,9 @@ pub fn compute_additive_public_shares(
 
 pub fn lagrange_coeff(my_party_id: &u8, party_ids: impl IntoIterator<Item = u8>) -> Scalar {
     let mut coeff = Scalar::ONE;
-    let x_i = Scalar::from((my_party_id + 1) as u64);
+    let x_i = Scalar::from(u64::from(*my_party_id) + 1);
     for party_id in party_ids {
-        let x_j = Scalar::from((party_id + 1) as u64);
+        let x_j = Scalar::from(u64::from(party_id) + 1);
         if x_i != x_j {
             let sub = x_j - x_i;
             coeff *= x_j * Field::invert(&sub).unwrap();

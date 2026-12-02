@@ -11,6 +11,7 @@ use sha2::{Digest, Sha512};
 use crate::common::traits::Round;
 
 use super::{
+    check_session_ids,
     messages::{SignComplete, SignMsg3},
     validate_input_messages, PartialSign, SignError, SignReady,
 };
@@ -64,6 +65,10 @@ impl Round for PartialSign<EdwardsPoint> {
 
     fn process(self, messages: Self::Input) -> Result<Self::Output, Self::Error> {
         let messages = validate_input_messages(messages, &self.pid_list)?;
+        check_session_ids(
+            messages.iter().map(|m| (m.from_party, &m.session_id)),
+            &self.session_id,
+        )?;
         let mut s = self.s_i;
         for msg in messages {
             if msg.from_party == self.party_id {
@@ -212,5 +217,144 @@ mod tests {
     #[test]
     fn sign_5_10() {
         run_sign_both_formats::<5, 10, 5>();
+    }
+
+    fn round1_with_peer_id(peer_id: u8) -> Option<crate::sign::SignError> {
+        let shares = run_keygen::<2, 3, EdwardsPoint>();
+        let parties: Vec<_> = shares[..2]
+            .iter()
+            .map(|ks| {
+                SignerParty::<_, EdwardsPoint>::new(
+                    Arc::new(ks.clone()),
+                    TEST_SIGN_MESSAGE.to_vec(),
+                    "m/0".parse().unwrap(),
+                    &mut rand::thread_rng(),
+                )
+            })
+            .collect();
+        let (mut parties, mut msgs): (Vec<_>, Vec<_>) =
+            crate::common::utils::support::run_round(parties, ())
+                .into_iter()
+                .unzip();
+        msgs[1].from_party = peer_id;
+        parties.remove(0).process(msgs).err()
+    }
+
+    #[test]
+    fn round1_rejects_out_of_range_peer_ids() {
+        use crate::sign::SignError;
+
+        // total_parties == 3, so ids 3, 254 and 255 name no party (AUDIT-008).
+        for id in [3u8, 254, 255] {
+            assert!(
+                matches!(
+                    round1_with_peer_id(id),
+                    Some(SignError::InvalidParticipantSet)
+                ),
+                "peer id {id} must be rejected"
+            );
+        }
+        // an in-range id is still accepted
+        assert!(round1_with_peer_id(2).is_none());
+    }
+
+    #[test]
+    fn try_new_returns_err_for_hardened_path() {
+        use crate::sign::SignError;
+
+        let shares = run_keygen::<2, 2, EdwardsPoint>();
+        let ks = Arc::new(shares[0].clone());
+        let mut rng = rand::thread_rng();
+
+        let r = SignerParty::<_, EdwardsPoint>::try_new(
+            ks.clone(),
+            TEST_SIGN_MESSAGE.to_vec(),
+            "m/0'".parse().unwrap(),
+            &mut rng,
+        );
+        assert!(matches!(r, Err(SignError::InvalidKeyDerivation)));
+
+        assert!(SignerParty::<_, EdwardsPoint>::try_new(
+            ks,
+            TEST_SIGN_MESSAGE.to_vec(),
+            "m/0".parse().unwrap(),
+            &mut rng,
+        )
+        .is_ok());
+    }
+
+    fn two_party_rounds() -> (
+        Vec<SignerParty<crate::sign::R2<EdwardsPoint>, EdwardsPoint>>,
+        Vec<crate::sign::messages::SignMsg2<EdwardsPoint>>,
+    ) {
+        use crate::common::utils::support::run_round;
+
+        let shares = run_keygen::<2, 3, EdwardsPoint>();
+        let parties: Vec<_> = shares[..2]
+            .iter()
+            .map(|ks| {
+                SignerParty::<_, EdwardsPoint>::new(
+                    Arc::new(ks.clone()),
+                    TEST_SIGN_MESSAGE.to_vec(),
+                    "m/0".parse().unwrap(),
+                    &mut rand::thread_rng(),
+                )
+            })
+            .collect();
+        let (parties, msgs): (Vec<_>, Vec<_>) = run_round(parties, ()).into_iter().unzip();
+        run_round(parties, msgs).into_iter().unzip()
+    }
+
+    #[test]
+    fn round2_rejects_foreign_session_id() {
+        use crate::sign::SignError;
+
+        let (mut parties, mut msgs) = two_party_rounds();
+        msgs[1].session_id = [9u8; 32];
+        assert!(matches!(
+            parties.remove(0).process(msgs).err(),
+            Some(SignError::InvalidSessionId(1))
+        ));
+    }
+
+    #[test]
+    fn round3_rejects_foreign_session_id_and_names_sender() {
+        use crate::common::utils::support::run_round;
+        use crate::sign::SignError;
+
+        let (parties, msgs) = two_party_rounds();
+        let ready = run_round(parties, msgs);
+        let (mut parties, mut partials): (Vec<_>, Vec<_>) =
+            run_round(ready, ()).into_iter().unzip();
+        partials[1].session_id = [7u8; 32];
+        assert!(matches!(
+            parties.remove(0).process(partials).err(),
+            Some(SignError::InvalidSessionId(1))
+        ));
+    }
+
+    #[test]
+    fn round1_rejects_duplicate_session_ids() {
+        use crate::common::utils::support::run_round;
+        use crate::sign::SignError;
+
+        let shares = run_keygen::<2, 3, EdwardsPoint>();
+        let parties: Vec<_> = shares[..2]
+            .iter()
+            .map(|ks| {
+                SignerParty::<_, EdwardsPoint>::new(
+                    Arc::new(ks.clone()),
+                    TEST_SIGN_MESSAGE.to_vec(),
+                    "m/0".parse().unwrap(),
+                    &mut rand::thread_rng(),
+                )
+            })
+            .collect();
+        let (mut parties, mut msgs): (Vec<_>, Vec<_>) = run_round(parties, ()).into_iter().unzip();
+        msgs[1].session_id = msgs[0].session_id;
+        assert!(matches!(
+            parties.remove(0).process(msgs).err(),
+            Some(SignError::DuplicateSessionId)
+        ));
     }
 }

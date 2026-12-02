@@ -72,11 +72,52 @@ pub mod traits {
         fn message_count(&self) -> usize;
     }
 
-    pub trait GroupElem: Group + GroupEncoding + ConstantTimeEq {}
+    /// Check that a point received from a peer lies in the prime-order
+    /// subgroup (AUDIT-006).
+    ///
+    /// `EdwardsPoint` (Ed25519, cofactor 8) accepts points with a component
+    /// in the order-8 torsion subgroup; `is_valid_public_point` rejects
+    /// them. The other groups used here (`secp256k1`, Pallas) are prime
+    /// order, so every point is trivially valid.
+    pub trait ValidPoint {
+        fn is_valid_public_point(&self) -> bool;
+    }
+
+    #[cfg(feature = "eddsa")]
+    impl ValidPoint for curve25519_dalek::EdwardsPoint {
+        fn is_valid_public_point(&self) -> bool {
+            self.is_torsion_free()
+        }
+    }
+
+    #[cfg(feature = "taproot")]
+    impl ValidPoint for k256::ProjectivePoint {
+        fn is_valid_public_point(&self) -> bool {
+            true
+        }
+    }
+
+    /// `RistrettoPoint` is the prime-order quotient of the Edwards curve:
+    /// every point is already prime-order by construction.
+    #[cfg(feature = "vrf")]
+    impl ValidPoint for curve25519_dalek::RistrettoPoint {
+        fn is_valid_public_point(&self) -> bool {
+            true
+        }
+    }
+
+    #[cfg(feature = "redpallas")]
+    impl ValidPoint for crate::common::redpallas::RedPallasPoint {
+        fn is_valid_public_point(&self) -> bool {
+            true
+        }
+    }
+
+    pub trait GroupElem: Group + GroupEncoding + ConstantTimeEq + ValidPoint {}
 
     impl<G> GroupElem for G
     where
-        G: Group + GroupEncoding + ConstantTimeEq,
+        G: Group + GroupEncoding + ConstantTimeEq + ValidPoint,
         G::Scalar: ScalarReduce<[u8; 32]>,
     {
     }
@@ -172,4 +213,31 @@ pub mod ser {
 pub mod ser {
     pub trait Serializable: serde::Serialize + serde::de::DeserializeOwned {}
     impl<T: serde::Serialize + serde::de::DeserializeOwned> Serializable for T {}
+}
+
+#[cfg(all(test, feature = "eddsa"))]
+mod valid_point_tests {
+    use curve25519_dalek::constants::EIGHT_TORSION;
+    use curve25519_dalek::{EdwardsPoint, Scalar};
+    use elliptic_curve::Group;
+    use rand::thread_rng;
+
+    use super::traits::ValidPoint;
+
+    #[test]
+    fn valid_point_accepts_prime_order_subgroup() {
+        let mut rng = thread_rng();
+        let p = EdwardsPoint::mul_base(&Scalar::random(&mut rng));
+        assert!(p.is_valid_public_point());
+        assert!(EdwardsPoint::identity().is_valid_public_point());
+    }
+
+    #[test]
+    fn valid_point_rejects_mixed_order() {
+        let mut rng = thread_rng();
+        let t = EIGHT_TORSION[1];
+        assert!(!t.is_valid_public_point());
+        let mixed = EdwardsPoint::mul_base(&Scalar::random(&mut rng)) + t;
+        assert!(!mixed.is_valid_public_point());
+    }
 }

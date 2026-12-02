@@ -19,7 +19,7 @@ use sl_mpc_mate::math::GroupPolynomial;
 use crate::{
     common::{
         ser::Serializable,
-        traits::{GroupElem, Round},
+        traits::{GroupElem, Round, ValidPoint},
         utils::{HashBytes, SessionId},
     },
     keygen::Keyshare,
@@ -46,7 +46,7 @@ pub const QC_COMMITMENT_2_LABEL: &[u8] = b"Schnorr-QC-commit2";
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct QCPartyOld<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     params: QCParams<G>,
@@ -58,7 +58,7 @@ where
 /// The QCPartyOldToNew is a state machine that implements the QuorumChange protocol for old to new participant.
 pub struct QCPartyOldToNew<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     params: QCParams<G>,
@@ -84,7 +84,7 @@ pub struct R0;
 
 pub struct R1Old<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     big_p_i_poly: GroupPolynomial<G>,
@@ -96,7 +96,7 @@ pub struct R1New;
 /// State of a QCPartyOld after processing the first message.
 pub struct R2Old<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     sid_i_list: Vec<SessionId>,
@@ -107,7 +107,7 @@ where
 /// State of a QCPartyOldToNew after processing the first message.
 pub struct R2OldToNew<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     final_session_id: SessionId,
@@ -129,7 +129,7 @@ pub struct R2New {
 /// State of a QCPartyOldToNew after processing p2p messages 1.
 pub struct R3OldToNew<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     final_session_id: SessionId,
@@ -151,10 +151,18 @@ pub struct R3New {
 
 impl<G> QCPartyOld<R0, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     /// Create a new QC party for old participant.
+    ///
+    /// # Seed
+    ///
+    /// `seed` is the only source of randomness for this party: the polynomial, session id,
+    /// blinding value, chain-code contribution and `crypto_box` nonces are all derived from it with
+    /// `ChaCha20Rng`. It must be 32 bytes from a cryptographically secure RNG, fresh for every run,
+    /// kept secret and never reused: the same seed reproduces the same polynomial and the same
+    /// nonces under the same static keys.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         total_parties: u8,
@@ -293,11 +301,7 @@ where
             commitment_list.push(message.commitment_1);
         }
 
-        let final_session_id: [u8; 32] = sid_i_list
-            .iter()
-            .fold(Sha256::new(), |hash, sid| hash.chain_update(sid))
-            .finalize()
-            .into();
+        let final_session_id = final_session_id(&sid_i_list, &commitment_list);
 
         let new_n = self.params.new_parties.len();
         let new_x_i_list: Vec<G::Scalar> = (1..=new_n as u64).map(G::Scalar::from).collect();
@@ -413,7 +417,10 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into()) {
+            if big_p_i_poly
+                .iter()
+                .any(|p| p.is_identity().into() || !p.is_valid_public_point())
+            {
                 return Err(QCError::InvalidMessage);
             }
 
@@ -438,10 +445,18 @@ where
 
 impl<G> QCPartyOldToNew<R0, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     /// Create a new QC party for old to new participant.
+    ///
+    /// # Seed
+    ///
+    /// `seed` is the only source of randomness for this party: the polynomial, session id,
+    /// blinding value, chain-code contribution and `crypto_box` nonces are all derived from it with
+    /// `ChaCha20Rng`. It must be 32 bytes from a cryptographically secure RNG, fresh for every run,
+    /// kept secret and never reused: the same seed reproduces the same polynomial and the same
+    /// nonces under the same static keys.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         total_parties: u8,
@@ -579,11 +594,7 @@ where
             commitment_list.push(message.commitment_1);
         }
 
-        let final_session_id: [u8; 32] = sid_i_list
-            .iter()
-            .fold(Sha256::new(), |hash, sid| hash.chain_update(sid))
-            .finalize()
-            .into();
+        let final_session_id = final_session_id(&sid_i_list, &commitment_list);
 
         let new_n = self.params.new_parties.len();
         let new_x_i_list: Vec<G::Scalar> = (1..=new_n as u64).map(G::Scalar::from).collect();
@@ -770,8 +781,6 @@ where
         }
 
         let mut p_i_list = self.state.p_i_list;
-        let mut root_chain_code_list = Pairs::new_with_item(self.party_id, [0u8; 32]);
-
         for p2p_msg2 in &p2p_messages {
             if p2p_msg2.from_party as usize == self.params.party_index {
                 return Err(QCError::InvalidMessage);
@@ -806,7 +815,11 @@ where
 
             p_i_list.push(from_party_id, p_j_i);
 
-            root_chain_code_list.push(from_party_id, p2p_msg2.root_chain_code);
+            // Every old party must forward the chain code this party already holds;
+            // a divergent value means an equivocating sender (AUDIT-018).
+            if p2p_msg2.root_chain_code.ct_ne(&self.root_chain_code).into() {
+                return Err(QCError::InvalidRootChainCode);
+            }
         }
 
         let mut r1_j_list = Pairs::new();
@@ -836,7 +849,10 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into()) {
+            if big_p_i_poly
+                .iter()
+                .any(|p| p.is_identity().into() || !p.is_valid_public_point())
+            {
                 return Err(QCError::InvalidMessage);
             }
 
@@ -936,6 +952,14 @@ where
     G::Scalar: Serializable,
 {
     /// Create a new QC party for new participant.
+    ///
+    /// # Seed
+    ///
+    /// `seed` is the only source of randomness for this party: the polynomial, session id,
+    /// blinding value, chain-code contribution and `crypto_box` nonces are all derived from it with
+    /// `ChaCha20Rng`. It must be 32 bytes from a cryptographically secure RNG, fresh for every run,
+    /// kept secret and never reused: the same seed reproduces the same polynomial and the same
+    /// nonces under the same static keys.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         total_parties: u8,
@@ -1050,11 +1074,7 @@ where
             commitment_list.push(message.commitment_1);
         }
 
-        let final_session_id: [u8; 32] = sid_i_list
-            .iter()
-            .fold(Sha256::new(), |hash, sid| hash.chain_update(sid))
-            .finalize()
-            .into();
+        let final_session_id = final_session_id(&sid_i_list, &commitment_list);
 
         let next_state = QCPartyNew {
             params: self.params,
@@ -1188,7 +1208,9 @@ where
 
         // check that root_chain_code_list contains the same elements
         let root_chain_code_list = root_chain_code_list.remove_ids();
-        let root_chain_code = root_chain_code_list[0];
+        let root_chain_code = *root_chain_code_list
+            .first()
+            .ok_or(QCError::InvalidMsgCount)?;
         if !root_chain_code_list
             .iter()
             .all(|&item| item == root_chain_code)
@@ -1216,7 +1238,10 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into()) {
+            if big_p_i_poly
+                .iter()
+                .any(|p| p.is_identity().into() || !p.is_valid_public_point())
+            {
                 return Err(QCError::InvalidMessage);
             }
 
@@ -1308,6 +1333,22 @@ where
         };
         Ok(keyshare)
     }
+}
+
+/// Final session id of a quorum-change run.
+///
+/// Hashes the round-1 commitments next to the per-party session ids, so a
+/// sender that equivocates on `commitment_1` makes honest parties disagree on
+/// the session id used by every later commitment and abort.
+fn final_session_id(sid_i_list: &[SessionId], commitment_list: &[HashBytes]) -> SessionId {
+    let hash = sid_i_list
+        .iter()
+        .fold(Sha256::new(), |hash, sid| hash.chain_update(sid));
+    commitment_list
+        .iter()
+        .fold(hash, |hash, c| hash.chain_update(c))
+        .finalize()
+        .into()
 }
 
 fn hash_commitment_1<G>(
@@ -2074,5 +2115,92 @@ mod test {
     #[test]
     fn quorum_change_only_change_threshold_taproot() {
         quorum_change_only_change_threshold::<ProjectivePoint>();
+    }
+
+    /// 2 old parties (both also new) extend to 3 parties. `tamper` may edit the
+    /// round-2 point-to-point messages. Returns the outcome of the old-to-new
+    /// party 0.
+    #[cfg(feature = "eddsa")]
+    fn run_extend_with_tamper(
+        tamper: impl FnOnce(&mut Vec<QCP2PMsg2<EdwardsPoint>>),
+    ) -> Result<Keyshare<EdwardsPoint>, QCError> {
+        let mut rng = rand::thread_rng();
+        let [k0, k1] = run_keygen::<2, 2, EdwardsPoint>();
+        let pk = k0.public_key;
+        let (old, new) = (vec![0usize, 1], vec![0usize, 1, 2]);
+        let ids = vec![(0usize, 0u8), (1, 1)];
+
+        let a = QCPartyOldToNew::new(
+            3,
+            2,
+            0,
+            old.clone(),
+            new.clone(),
+            ids.clone(),
+            &k0,
+            None,
+            rng.gen(),
+            None,
+        )
+        .unwrap();
+        let b = QCPartyOldToNew::new(
+            3,
+            2,
+            1,
+            old.clone(),
+            new.clone(),
+            ids.clone(),
+            &k1,
+            None,
+            rng.gen(),
+            None,
+        )
+        .unwrap();
+        let c = QCPartyNew::new(3, 2, 2, old, new, ids, pk, None, rng.gen(), None).unwrap();
+
+        let (a, m0) = a.process(()).unwrap();
+        let (b, m1) = b.process(()).unwrap();
+        let (c, m2) = c.process(()).unwrap();
+        let bc1 = vec![m0, m1, m2];
+        let (a, pa) = a.process(bc1.clone()).unwrap();
+        let (b, pb) = b.process(bc1.clone()).unwrap();
+        let c = c.process(bc1).unwrap();
+        let to = |i: u8| -> Vec<_> {
+            pa.iter()
+                .chain(pb.iter())
+                .filter(|m| m.to_party == i)
+                .cloned()
+                .collect()
+        };
+        let (a, qa, ba) = a.process(to(0)).unwrap();
+        let (b, qb, bb) = b.process(to(1)).unwrap();
+        let _ = c.process(to(2)).unwrap();
+
+        let mut p2p: Vec<_> = qa.into_iter().chain(qb).collect();
+        tamper(&mut p2p);
+        let for_a: Vec<_> = p2p.iter().filter(|m| m.to_party == 0).cloned().collect();
+        let for_b: Vec<_> = p2p.iter().filter(|m| m.to_party == 1).cloned().collect();
+        let bc2 = vec![ba, bb];
+        let _ = b.process((for_b, bc2.clone()));
+        a.process((for_a, bc2))
+    }
+
+    #[cfg(feature = "eddsa")]
+    #[test]
+    fn old_to_new_accepts_consistent_chain_code() {
+        assert!(run_extend_with_tamper(|_| {}).is_ok());
+    }
+
+    #[cfg(feature = "eddsa")]
+    #[test]
+    fn old_to_new_rejects_divergent_chain_code() {
+        let r = run_extend_with_tamper(|msgs| {
+            let m = msgs
+                .iter_mut()
+                .find(|m| m.from_party == 1 && m.to_party == 0)
+                .unwrap();
+            m.root_chain_code[0] ^= 1;
+        });
+        assert!(matches!(r, Err(QCError::InvalidRootChainCode)));
     }
 }
