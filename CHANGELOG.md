@@ -28,6 +28,11 @@
 
 ### Fixed
 
+- `sl-mpc-derive` AUDIT-102: `apply_hard_derive` requires at least `max(threshold,
+  root.threshold())` participants, one public share per party and the local party in the set
+  (`InvalidThreshold`, `MismatchedPublicShares`, `LocalPartyNotParticipating`), and self-checks
+  `Σ_{j∈S} K_j' = pk'` and `xi_prime·G = K_i'` (`InconsistentKeyshare`). New `HardDeriveError`
+  variants.
 - `sl-mpc-derive` AUDIT-101: `HardDeriveOutput` no longer derives `PartialEq`/`Eq`, its `Debug`
   redacts `xi_prime` and `chain_code`, and both are overwritten on drop.
 - AUDIT-004: `KeygenParty<R2>::process` rejects a `KeygenMsg2` whose `c_i_list` does not
