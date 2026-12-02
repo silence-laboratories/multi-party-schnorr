@@ -6,6 +6,12 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ### Fixed
 
+- AUDIT-204: secrets are wiped. `P2pShare` is `ZeroizeOnDrop` and no longer `Copy`; the DKG
+  dealing polynomial is stored in a zeroizing `SecretPolynomial` (same serde layout) and
+  `Context` wipes polynomial, shares, nonce seed and chain-code contribution on drop;
+  `VrfKeyshare` wipes `d_i` on drop; eval `Context` wipes its share and nonce seed on drop and is
+  no longer `Clone`. Round-2 plaintext and scalar temporaries are zeroized. Docs state that
+  serialized `Context` / `VrfKeyshare` state is secret.
 - AUDIT-202: VRF DKG `final_sid` now covers every sender's round-1 commitment
   (`SL-VRF-DKG-Commitments`). A dealer that sends different commitments to different parties can
   no longer make honest parties finish with different keys: they derive different session ids and

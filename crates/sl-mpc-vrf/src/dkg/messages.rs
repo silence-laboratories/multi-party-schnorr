@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use curve25519_dalek::{RistrettoPoint, Scalar};
+use zeroize::Zeroize;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,9 @@ pub struct VrfKeygenMsg2 {
 }
 
 /// Ristretto VRF key share after DKG (includes additive public shares for VRF eval).
+///
+/// **Secret.** `d_i` is wiped on drop. Clones and serialized copies are the caller's
+/// responsibility: keep them in encrypted storage and drop them as soon as possible.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Clone)]
 pub struct VrfKeyshare {
@@ -51,6 +55,12 @@ pub struct VrfKeyshare {
     pub key_id: [u8; 32],
     pub root_chain_code: [u8; 32],
     pub final_session_id: SessionId,
+}
+
+impl Drop for VrfKeyshare {
+    fn drop(&mut self) {
+        self.d_i.zeroize();
+    }
 }
 
 impl VrfKeyshare {

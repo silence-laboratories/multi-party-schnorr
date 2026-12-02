@@ -9,13 +9,13 @@ use elliptic_curve::Group;
 use rand::{CryptoRng, Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use sha2::{Digest, Sha256};
-use sl_mpc_mate::math::{GroupPolynomial, Polynomial};
-use zeroize::Zeroize;
+use sl_mpc_mate::math::GroupPolynomial;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::{
     crypto::{
         compute_additive_public_shares, hash_commitment, validate_input_messages,
-        verify_dlog_proofs, DLogProof, P2pShare, P2P_SHARE_SIZE,
+        verify_dlog_proofs, DLogProof, P2pShare, SecretPolynomial, P2P_SHARE_SIZE,
     },
     error::VrfKeygenError,
     messages::{VrfKeygenMsg1, VrfKeygenMsg2, VrfKeyshare},
@@ -41,6 +41,10 @@ impl Party {
 }
 
 /// Key material and round state for Shamir VRF DKG on Ristretto (Protocol 12).
+///
+/// **Secret.** With the `serde` feature the serialized state contains the dealing polynomial and
+/// every plaintext share; store it only in encrypted, access-controlled storage. Secrets are wiped
+/// when the context is dropped and after a successful [`Context::round2_in`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Context {
     party: Party,
@@ -48,7 +52,7 @@ pub struct Context {
     session_id: [u8; 32],
     nonce_seed: [u8; 32],
 
-    polynomial: Polynomial<RistrettoPoint>,
+    polynomial: SecretPolynomial,
     r_i: [u8; 32],
     chain_code_id: [u8; 32],
 
@@ -64,7 +68,21 @@ pub struct Context {
     round1_complete: bool,
 }
 
+impl Drop for Context {
+    fn drop(&mut self) {
+        self.wipe_secrets();
+    }
+}
+
 impl Context {
+    /// Wipe the dealing polynomial, outgoing shares and per-session secrets.
+    fn wipe_secrets(&mut self) {
+        self.polynomial.zeroize();
+        self.nonce_seed.zeroize();
+        self.chain_code_id.zeroize();
+        self.c_i_j.zeroize();
+    }
+
     pub fn new<R: RngCore + CryptoRng>(party: Party, rng: &mut R) -> Result<Self, VrfKeygenError> {
         if party.party_id >= party.total_parties {
             return Err(VrfKeygenError::InvalidPid);
@@ -78,7 +96,7 @@ impl Context {
             party,
             session_id: rng.gen(),
             nonce_seed: rng.gen(),
-            polynomial: Polynomial::random(rng, (t - 1) as usize),
+            polynomial: SecretPolynomial::random(rng, (t - 1) as usize),
             r_i: rng.gen(),
             chain_code_id: rng.gen(),
             big_a_i: GroupPolynomial::new(vec![]),
@@ -108,15 +126,18 @@ impl Context {
 
         let c_i_j = (0..n)
             .map(|receiver_pid| {
-                let d_i = self
+                let mut d_i = self
                     .polynomial
-                    .evaluate_at(&Scalar::from((receiver_pid + 1) as u64));
+                    .evaluate_at(&Scalar::from(u64::from(receiver_pid) + 1));
 
                 let mut data = [0u8; P2P_SHARE_SIZE];
                 data[..32].copy_from_slice(d_i.as_bytes());
                 data[32..].copy_from_slice(&self.chain_code_id);
+                d_i.zeroize();
 
-                Ok(P2pShare::new(self.party.party_id, receiver_pid, data))
+                let share = P2pShare::new(self.party.party_id, receiver_pid, data);
+                data.zeroize();
+                Ok(share)
             })
             .collect::<Result<Vec<_>, VrfKeygenError>>()?;
 
@@ -228,7 +249,7 @@ impl Context {
                 r_i: self.r_i,
                 chain_code_id: self.chain_code_id,
                 big_a_i_poly: self.big_a_i.coeffs.clone(),
-                share: self.c_i_j[to_party as usize],
+                share: self.c_i_j[to_party as usize].clone(),
                 dlog_proofs_i: dlog_proofs.clone(),
             })
             .collect())
@@ -287,7 +308,8 @@ impl Context {
             }
         }
 
-        let mut d_i_vals = Vec::with_capacity(messages.len());
+        let mut d_i_vals: Zeroizing<Vec<Scalar>> =
+            Zeroizing::new(Vec::with_capacity(messages.len()));
         let mut chain_code_sids: Vec<[u8; 32]> = Vec::with_capacity(messages.len());
 
         for msg in &messages {
@@ -296,20 +318,20 @@ impl Context {
                 return Err(VrfKeygenError::InvalidParticipantSet);
             }
 
-            let plaintext = share.data;
+            let plaintext = Zeroizing::new(share.data);
             if plaintext[32..] != msg.chain_code_id {
                 return Err(VrfKeygenError::ProofError);
             }
-            let mut scalar_bytes = [0u8; 32];
+            let mut scalar_bytes = Zeroizing::new([0u8; 32]);
             scalar_bytes.copy_from_slice(&plaintext[..32]);
-            let d_i = Option::from(Scalar::from_canonical_bytes(scalar_bytes))
+            let d_i = Option::from(Scalar::from_canonical_bytes(*scalar_bytes))
                 .ok_or(VrfKeygenError::InvalidDiPlaintext)?;
 
             d_i_vals.push(d_i);
             chain_code_sids.push(plaintext[32..].try_into().unwrap());
         }
 
-        let d_i_share: Scalar = d_i_vals.iter().sum();
+        let mut d_i_share: Scalar = d_i_vals.iter().sum();
 
         let mut chain_hasher = Sha256::new();
         chain_hasher.update(b"SL-Keygen-ChainCode");
@@ -329,7 +351,7 @@ impl Context {
             let d_i = d_i_vals[msg.from_party as usize];
             let expected = RistrettoPoint::mul_base(&d_i);
             let calc = GroupPolynomial::new(msg.big_a_i_poly.clone())
-                .evaluate_at(&Scalar::from((self.party.party_id + 1) as u64));
+                .evaluate_at(&Scalar::from(u64::from(self.party.party_id) + 1));
 
             if expected != calc {
                 return Err(VrfKeygenError::Abort(
@@ -343,14 +365,14 @@ impl Context {
             compute_additive_public_shares(&big_a_poly, self.party.total_parties);
 
         let expected = RistrettoPoint::mul_base(&d_i_share);
-        let calc = big_a_poly.evaluate_at(&Scalar::from((self.party.party_id + 1) as u64));
+        let calc = big_a_poly.evaluate_at(&Scalar::from(u64::from(self.party.party_id) + 1));
         if expected != calc {
             return Err(VrfKeygenError::Abort("invalid combined d_i share"));
         }
 
         let key_id: [u8; 32] = Sha256::digest(public_key.compress().as_bytes()).into();
 
-        Ok(VrfKeyshare {
+        let keyshare = VrfKeyshare {
             threshold: self.party.t,
             total_parties: self.party.total_parties,
             party_id: self.party.party_id,
@@ -360,7 +382,9 @@ impl Context {
             key_id,
             root_chain_code,
             final_session_id: self.final_session_id,
-        })
+        };
+        d_i_share.zeroize();
+        Ok(keyshare)
     }
 }
 

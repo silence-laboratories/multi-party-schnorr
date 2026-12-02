@@ -13,6 +13,7 @@ use sl_mpc_derive::{
     math::{get_lagrange_coeff, participant_public_share},
     ro_hash_string, ED25519_VRF_OUTPUT_BITS,
 };
+use zeroize::Zeroize;
 
 use crate::{
     crypto::{calculate_final_session_id_pairs, hash_consistency, validate_input_messages},
@@ -30,8 +31,10 @@ pub struct VrfOutput {
 }
 
 /// Key material and round state for MPC VRF evaluation.
+///
+/// **Secret.** Holds the Shamir share and the proof-nonce seed, both wiped on drop. Not `Clone`:
+/// with the `serde` feature the serialized state is equally secret and must be stored encrypted.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone)]
 pub struct Context {
     party_id: u8,
     threshold: u8,
@@ -54,6 +57,13 @@ pub struct Context {
 
     msg0_generated: bool,
     round0_complete: bool,
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        self.shamir_share.zeroize();
+        self.seed.zeroize();
+    }
 }
 
 impl Context {

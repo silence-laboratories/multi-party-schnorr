@@ -10,6 +10,7 @@ use ff::Field;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sl_mpc_mate::math::GroupPolynomial;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::error::VrfKeygenError;
 
@@ -23,7 +24,7 @@ pub const P2P_SHARE_SIZE: usize = 64;
 /// **Secret.** `data` holds the recipient's Shamir share. Never broadcast it, log it or send it
 /// over an unencrypted channel; anyone who collects `t` shares can reconstruct the VRF key.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct P2pShare {
     pub sender_pid: u8,
     pub receiver_pid: u8,
@@ -38,6 +39,39 @@ impl P2pShare {
             receiver_pid,
             data,
         }
+    }
+}
+
+/// Secret dealing polynomial. Coefficients are wiped on drop.
+///
+/// Serializes like `sl_mpc_mate::math::Polynomial` (a single `coeffs` field).
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub(crate) struct SecretPolynomial {
+    coeffs: Vec<Scalar>,
+}
+
+impl SecretPolynomial {
+    pub(crate) fn random<R: rand::CryptoRng + rand::RngCore>(rng: &mut R, degree: usize) -> Self {
+        Self {
+            coeffs: (0..=degree).map(|_| Scalar::random(&mut *rng)).collect(),
+        }
+    }
+
+    pub(crate) fn commit(&self) -> GroupPolynomial<RistrettoPoint> {
+        GroupPolynomial::new(self.coeffs.iter().map(RistrettoPoint::mul_base).collect())
+    }
+
+    /// Horner evaluation at `x`.
+    pub(crate) fn evaluate_at(&self, x: &Scalar) -> Scalar {
+        self.coeffs
+            .iter()
+            .rev()
+            .fold(Scalar::ZERO, |acc, coeff| acc * x + coeff)
+    }
+
+    pub(crate) fn iter(&self) -> core::slice::Iter<'_, Scalar> {
+        self.coeffs.iter()
     }
 }
 
@@ -189,5 +223,41 @@ impl VrfKeygenMessage for super::messages::VrfKeygenMsg1 {
 impl VrfKeygenMessage for super::messages::VrfKeygenMsg2 {
     fn party_id(&self) -> u8 {
         self.from_party
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sl_mpc_mate::math::Polynomial;
+
+    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+    #[test]
+    fn secret_types_wipe_on_drop() {
+        // `ZeroizeOnDrop` implies a `Drop` impl, so these types cannot be `Copy`.
+        assert_zeroize_on_drop::<P2pShare>();
+        assert_zeroize_on_drop::<SecretPolynomial>();
+    }
+
+    #[test]
+    fn secret_polynomial_matches_mate_polynomial() {
+        let mut rng = rand::thread_rng();
+        let secret = SecretPolynomial::random(&mut rng, 2);
+        let reference: Polynomial<RistrettoPoint> =
+            Polynomial::new(secret.iter().copied().collect());
+        assert_eq!(secret.iter().count(), 3);
+        assert_eq!(secret.commit().coeffs, reference.commit().coeffs);
+        for x in 1u64..=5 {
+            let x = Scalar::from(x);
+            assert_eq!(secret.evaluate_at(&x), reference.evaluate_at(&x));
+        }
+    }
+
+    #[test]
+    fn p2p_share_zeroize_clears_data() {
+        let mut share = P2pShare::new(1, 2, [0xAB; P2P_SHARE_SIZE]);
+        share.zeroize();
+        assert_eq!(share.data, [0u8; P2P_SHARE_SIZE]);
     }
 }
