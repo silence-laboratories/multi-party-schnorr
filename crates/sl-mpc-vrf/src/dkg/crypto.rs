@@ -190,7 +190,7 @@ pub fn compute_additive_public_shares(
 ) -> Vec<RistrettoPoint> {
     (0..n)
         .map(|j| {
-            let public_d_j = big_poly.evaluate_at(&Scalar::from((j + 1) as u64));
+            let public_d_j = big_poly.evaluate_at(&Scalar::from(u64::from(j) + 1));
             let coeff = lagrange_coeff(&j, 0..n);
             public_d_j * coeff
         })
@@ -252,6 +252,26 @@ mod tests {
             let x = Scalar::from(x);
             assert_eq!(secret.evaluate_at(&x), reference.evaluate_at(&x));
         }
+    }
+
+    #[test]
+    fn lagrange_coeff_handles_party_id_255() {
+        // Evaluation points are id + 1, so ids 254 and 255 map to 255 and 256.
+        let ids = [254u8, 255];
+        assert_eq!(lagrange_coeff(&254, ids), Scalar::from(256u64));
+        assert_eq!(lagrange_coeff(&255, ids), -Scalar::from(255u64));
+        // Coefficients of any quorum sum to 1.
+        let sum: Scalar = ids.iter().map(|id| lagrange_coeff(id, ids)).sum();
+        assert_eq!(sum, Scalar::ONE);
+    }
+
+    #[test]
+    fn lagrange_coeff_matches_small_quorum() {
+        // Points 1, 2, 3: coefficients at zero are 3, -3, 1.
+        let ids = [0u8, 1, 2];
+        assert_eq!(lagrange_coeff(&0, ids), Scalar::from(3u64));
+        assert_eq!(lagrange_coeff(&1, ids), -Scalar::from(3u64));
+        assert_eq!(lagrange_coeff(&2, ids), Scalar::ONE);
     }
 
     #[test]

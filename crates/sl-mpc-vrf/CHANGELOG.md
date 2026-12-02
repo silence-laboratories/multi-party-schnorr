@@ -6,6 +6,8 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ### Fixed
 
+- AUDIT-206: Lagrange / evaluation-point arithmetic widens party ids to `u64` before adding 1
+  everywhere in the DKG; regression tests cover id 255.
 - AUDIT-205: DKG `Context::round2_in` is single-use. A successful call wipes the dealing secrets
   and sets `round2_complete`; later calls return `InvalidState`. A failed call leaves the context
   usable for a retry.
