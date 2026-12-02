@@ -69,6 +69,12 @@ pub fn ro_hmac_digest(parts: &[&[u8]]) -> [u8; 32] {
 
 /// If t_bits ≤ 256, returns Truncate_t(HMAC(...)). Otherwise derives a ChaCha20 DRBG from the
 /// HMAC digest and samples t_bits.
+///
+/// Neither a purpose nor `t_bits` enters the digest, so outputs for the same `parts` are prefixes
+/// of one another (a 384-bit output is the first 48 bytes of the 640-bit one) and two uses with
+/// the same `parts` collide. This matches the referenced VRF specification and is kept for
+/// compatibility; use [`ro_hash_string_labeled`] when the output must be bound to a purpose and
+/// length.
 pub fn ro_hash_string(parts: &[&[u8]], t_bits: usize) -> Vec<u8> {
     let digest = ro_hmac_digest(parts);
     if t_bits <= 256 {
@@ -76,6 +82,20 @@ pub fn ro_hash_string(parts: &[&[u8]], t_bits: usize) -> Vec<u8> {
     } else {
         drbg_sample_string(digest, t_bits)
     }
+}
+
+/// [`ro_hash_string`] with a purpose `label` and `t_bits` bound into the oracle input
+/// (`RO(label ‖ t_bits ‖ parts…)`).
+///
+/// Outputs for different labels, or for different lengths, are unrelated: a 384-bit output is not
+/// a prefix of the 640-bit one. Not compatible with [`ro_hash_string`] outputs.
+pub fn ro_hash_string_labeled(label: &[u8], parts: &[&[u8]], t_bits: usize) -> Vec<u8> {
+    let bits = (t_bits as u64).to_be_bytes();
+    let mut all: Vec<&[u8]> = Vec::with_capacity(parts.len() + 2);
+    all.push(label);
+    all.push(&bits);
+    all.extend_from_slice(parts);
+    ro_hash_string(&all, t_bits)
 }
 
 fn truncate_to_bits(digest: &[u8], t_bits: usize) -> Vec<u8> {
@@ -120,6 +140,34 @@ mod tests {
     fn ro_hash_string_short_output() {
         let s = ro_hash_string(&[b"abc"], 128);
         assert_eq!(s.len(), 16);
+    }
+
+    #[test]
+    fn unlabeled_outputs_share_a_prefix_across_lengths() {
+        // Documented property of the plain oracle (kept for specification compatibility).
+        let long = ro_hash_string(&[b"m"], 640);
+        let short = ro_hash_string(&[b"m"], 384);
+        assert_eq!(short[..], long[..48]);
+    }
+
+    #[test]
+    fn labeled_outputs_are_bound_to_label_and_length() {
+        let long = ro_hash_string_labeled(b"A", &[b"m"], 640);
+        let short = ro_hash_string_labeled(b"A", &[b"m"], 384);
+        assert_eq!(long.len(), 80);
+        assert_eq!(short.len(), 48);
+        assert_ne!(short[..], long[..48]);
+
+        let other = ro_hash_string_labeled(b"B", &[b"m"], 640);
+        assert_ne!(long, other);
+        assert_ne!(long, ro_hash_string(&[b"m"], 640));
+        assert_eq!(long, ro_hash_string_labeled(b"A", &[b"m"], 640));
+
+        // Short outputs (<= 256 bits) are bound as well.
+        assert_ne!(
+            ro_hash_string_labeled(b"A", &[b"m"], 128)[..],
+            ro_hash_string_labeled(b"A", &[b"m"], 256)[..16]
+        );
     }
 
     #[test]

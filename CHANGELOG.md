@@ -28,6 +28,10 @@
 
 ### Fixed
 
+- `sl-mpc-derive` AUDIT-104: new `ro_hash_string_labeled(label, parts, t_bits)` binds a purpose and
+  the output length into the oracle input, so outputs of different purposes or lengths are
+  unrelated (no shared prefix). `ro_hash_string` is unchanged and now documents its prefix
+  property. The VRF purpose mode (`with_purpose`, `new_domain_separated`) uses the labeled oracle.
 - `sl-mpc-derive` AUDIT-103: Lagrange helpers compute `id + 1` in `u64` (earlier hardening); added
   regression tests for id 255 and documented the distinct-ids contract and why the inversions
   cannot fail for `u8` ids.

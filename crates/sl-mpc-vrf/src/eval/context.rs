@@ -11,7 +11,7 @@ use sha2::{digest::Update, Digest, Sha256};
 use sl_mpc_derive::{
     impls::ristretto::VrfGroup,
     math::{get_lagrange_coeff, participant_public_share},
-    ro_hash_string, ED25519_VRF_OUTPUT_BITS,
+    ro_hash_string, ro_hash_string_labeled, ED25519_VRF_OUTPUT_BITS,
 };
 use zeroize::Zeroize;
 
@@ -363,13 +363,9 @@ impl Context {
 
         let output = match self.purpose.as_deref() {
             None => ro_hash_string(&[z.compress().as_bytes()], self.output_bits),
-            Some(purpose) => ro_hash_string(
-                &[
-                    b"SL-VRF-Output",
-                    purpose,
-                    &(self.output_bits as u64).to_be_bytes(),
-                    z.compress().as_bytes(),
-                ],
+            Some(purpose) => ro_hash_string_labeled(
+                b"SL-VRF-Output",
+                &[purpose, z.compress().as_bytes()],
                 self.output_bits,
             ),
         };
