@@ -28,6 +28,9 @@
 
 ### Fixed
 
+- `sl-mpc-derive` AUDIT-103: Lagrange helpers compute `id + 1` in `u64` (earlier hardening); added
+  regression tests for id 255 and documented the distinct-ids contract and why the inversions
+  cannot fail for `u8` ids.
 - `sl-mpc-derive` AUDIT-102: `apply_hard_derive` requires at least `max(threshold,
   root.threshold())` participants, one public share per party and the local party in the set
   (`InvalidThreshold`, `MismatchedPublicShares`, `LocalPartyNotParticipating`), and self-checks
