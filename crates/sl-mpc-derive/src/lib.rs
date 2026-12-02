@@ -16,7 +16,7 @@ pub mod oracle;
 #[cfg(feature = "eddsa")]
 pub mod hash_to_curve;
 
-#[cfg(feature = "eddsa")]
+#[cfg(any(feature = "eddsa", feature = "k256"))]
 pub mod impls;
 
 #[cfg(feature = "vrf")]
