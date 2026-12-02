@@ -82,7 +82,8 @@ Enable with the `vrf` Cargo feature (implies `eddsa`, [`sl-mpc-derive`](./crates
 **VRF DKG** ([`vrf::dkg`](./src/vrf/dkg.rs), Protocol 12) produces a Ristretto `Keyshare<VrfPoint>` with per-party additive public shares required for eval. Entry points:
 
 - [`VrfDkgParty`](./src/vrf/dkg.rs) / [`VrfDkgR0`](./src/vrf/dkg.rs) / [`VrfDkgR1`](./src/vrf/dkg.rs) / [`VrfDkgR2`](./src/vrf/dkg.rs) — [`Round`](./src/common/traits.rs) adapter over `sl_mpc_vrf`
-- [`VrfKeygenMsg1`](./src/vrf/dkg.rs) / [`VrfKeygenMsg2`](./src/vrf/dkg.rs) — broadcast messages
+- [`VrfKeygenMsg1`](./src/vrf/dkg.rs) — round-1 commitment: signed broadcast. All parties must receive the same message from each sender (reliable broadcast).
+- [`VrfKeygenMsg2`](./src/vrf/dkg.rs) — round-2 opening: **secret, one message per recipient**. It carries that recipient's plaintext Shamir share, so the host **must** encrypt it to `to_party` and sign it; never broadcast it or send the whole `Vec` over one channel.
 - [`setup_vrf_keygen(t, n)`](./src/vrf/dkg.rs) — initialize all parties (`Result`, rejects invalid parameters)
 - [`run_vrf_keygen`](./src/vrf/dkg.rs) — local full-quorum run (`test-support` only)
 

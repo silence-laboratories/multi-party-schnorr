@@ -19,6 +19,9 @@ pub type HashBytes = [u8; 32];
 pub const P2P_SHARE_SIZE: usize = 64;
 
 /// Per-receiver Shamir share and chain-code sid (plaintext P2P payload in round 2).
+///
+/// **Secret.** `data` holds the recipient's Shamir share. Never broadcast it, log it or send it
+/// over an unencrypted channel; anyone who collects `t` shares can reconstruct the VRF key.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Clone, Copy)]
 pub struct P2pShare {

@@ -146,6 +146,9 @@ impl Context {
     /// per party (including self). Delivery of each returned message:
     /// peer-to-peer, encrypted to that recipient and signed by this sender.
     /// Each message contains only that recipient's Shamir share.
+    ///
+    /// The returned messages are **secret per recipient**: never broadcast the `Vec` or send a
+    /// message over a channel other than the one encrypted to its `to_party`.
     pub fn round1_in<R: RngCore + CryptoRng>(
         &mut self,
         _rng: &mut R,
