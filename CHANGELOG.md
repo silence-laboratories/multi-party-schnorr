@@ -35,6 +35,14 @@
   an honest party abort (`ProofError`) instead of yielding diverging `root_chain_code`
   values. Wire format is unchanged; the commitment hash is, so all DKG participants must run
   the same version.
+- AUDIT-003 (documentation + hardening, accepted residual risk): `SignEntropy` and the
+  signing `Params` are now zeroised on drop (nonce share, seeds, shamir share and additive
+  offset), so a state consumed by a failing `process` does not leave secrets in memory.
+  `SignerParty` and `SignEntropy` now document the single-use contract in rustdoc and the
+  README: a serialised signing state must be processed exactly once, or stored in
+  single-use, rollback-protected storage and deleted after use. Re-running a stored
+  `R0`/`R1` state with different inbound messages still leaks the share and is the host's
+  responsibility to prevent.
 - [`sl-mpc-vrf`](crates/sl-mpc-vrf/): VRF eval / DKG re-entry guards and transcript-bound
   proof nonces (see that crate’s changelog). EdDSA keygen/sign DLog nonces already mixed
   `final_sid` into the RNG seed; MLSAG DH-tuple proof nonces now do the same.

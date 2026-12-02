@@ -42,6 +42,8 @@ use crate::common::ser::Serializable;
 #[cfg(feature = "serde")]
 use crate::common::utils::serde_point;
 
+use zeroize::Zeroize;
+
 use super::{
     messages::{SignMsg1, SignMsg2},
     types::{SignEntropy, SignError},
@@ -69,7 +71,42 @@ where
     shamir_share: G::Scalar,
 }
 
-/// Signer party
+/// Manual `Zeroize` for `Params`: the shamir share and additive offset are
+/// secret, the derived public key is public, so only the scalar fields are
+/// overwritten (with the zero scalar) and the message buffer is zeroised.
+impl<G: Group + GroupEncoding> Zeroize for Params<G> {
+    fn zeroize(&mut self) {
+        self.shamir_share = G::Scalar::default();
+        self.additive_offset = G::Scalar::default();
+        self.message.zeroize();
+    }
+}
+
+/// Zeroise `Params` on drop (covers `Err` returns from `process(self)`,
+/// which consumes the party and then drops it).
+impl<G: Group + GroupEncoding> Drop for Params<G> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+/// Signer party — see [`SignEntropy`] for the single-use contract.
+///
+/// Every `SignerParty` value holds the nonce share `k_i` inside
+/// [`SignEntropy`]. `process(self)` consumes the value and the entropy is
+/// zeroised on drop, including on error returns. That does **not** protect
+/// against a host serialising the state, processing it once, and then
+/// processing the same serialised blob again: each `process` consumes its
+/// own deserialised copy, while the nonce `k_i`, its commitment and `R_i`
+/// are identical in both copies. With different inbound round-1 messages
+/// the two runs yield `s_i = k_i + e * d'` and `s_i' = k_i + e' * d'`, from
+/// which a co-signer recovers `d' = (s_i - s_i') / (e - e')`.
+///
+/// Hosts must therefore treat signing states as single-use: never persist
+/// a serialised state and re-run it, and if persistence across process
+/// boundaries is unavoidable, use single-use, rollback-protected storage
+/// (delete-on-read, monotonic sequence numbers or equivalent) and delete
+/// the blob after processing.
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -510,7 +547,9 @@ impl Round for SignerParty<R2<EdwardsPoint>, EdwardsPoint> {
             pid_list: self.state.pid_list,
             public_key: self.params.derived_public_key,
             session_id: self.state.final_session_id,
-            message: self.params.message,
+            // `Params` implements `Drop` (zeroise on drop), so its fields
+            // cannot be moved out; clone the message instead.
+            message: self.params.message.clone(),
             k_i: self.rand_params.k_i,
             party_id: self.params.party_id,
         };
@@ -598,7 +637,9 @@ impl Round for SignerParty<R2<k256::ProjectivePoint>, k256::ProjectivePoint> {
             pid_list: self.state.pid_list,
             public_key: self.params.derived_public_key,
             session_id: self.state.final_session_id,
-            message: self.params.message,
+            // `Params` implements `Drop` (zeroise on drop), so its fields
+            // cannot be moved out; clone the message instead.
+            message: self.params.message.clone(),
             k_i: self.rand_params.k_i,
             party_id: self.params.party_id,
         };
@@ -684,7 +725,9 @@ impl Round for SignerParty<R2<RedPallasPoint>, RedPallasPoint> {
             pid_list: self.state.pid_list,
             public_key: self.params.derived_public_key,
             session_id: self.state.final_session_id,
-            message: self.params.message,
+            // `Params` implements `Drop` (zeroise on drop), so its fields
+            // cannot be moved out; clone the message instead.
+            message: self.params.message.clone(),
             k_i: self.rand_params.k_i,
             party_id: self.params.party_id,
         };

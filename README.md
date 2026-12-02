@@ -113,6 +113,23 @@ Enable with the `vrf` Cargo feature (implies `eddsa`, [`sl-mpc-derive`](./crates
 
 If you discover a vulnerability, please follow the instructions in [SECURITY](SECURITY.md).
 
+### Signing states are single-use
+
+`SignerParty` holds the nonce share `k_i` (in `SignEntropy`), which is committed to in
+round 1 before the session transcript exists. A signing state — and any re-serialisation of
+it — must be processed **exactly once**. Processing the same serialised `R0`/`R1` state twice
+with different inbound messages yields two partial signatures under the same `k_i` but
+different challenges, from which a co-signer can recover the secret share
+(`(s_i - s_i') / (e - e')`).
+
+If persistence across process boundaries is unavoidable (for example an air-gapped signer),
+store the state in single-use, rollback-protected storage — delete-on-read, monotonic
+sequence numbers or equivalent — and delete it after processing. This crate cannot detect a
+host handing the same serialised blob to `process` twice; `process(self)` consumes the value
+and the entropy is zeroised on drop (including on error paths), but that does not protect
+against re-submitting a stored blob. (`R2` pins the peer commitment list, so replaying it
+cannot change the transcript, but the same rule still applies.)
+
 ## Security Audit
 
 HashCloak has performed a security audit in April, 2025 on the following commit:
