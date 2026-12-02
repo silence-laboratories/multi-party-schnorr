@@ -85,6 +85,9 @@
   truncating the payload offset to `u16`, and `SessionError` documents the storage
   requirements (authenticated, single-use, bound to a state id; decrypt before parsing the
   associated data).
+- AUDIT-017 (documentation): the `seed` parameter of `KeygenParty::new`, the three
+  `QCParty*::new` constructors and `server_init` documents that it is the sole source of
+  randomness and must be fresh, secret and never reused.
 
 ## [1.3.0-pre.6] - 2026-06-26
 

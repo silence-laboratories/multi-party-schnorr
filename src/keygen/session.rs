@@ -81,6 +81,8 @@ impl From<KeygenError> for SessionError {
 /// state. It is assumed that caller will use AEAD and store the state
 /// blob in following format: ad | encrypted payload | tag.
 ///
+/// `seed` must be fresh, secret and never reused (see [`KeygenParty::new`]).
+///
 /// Returns `SessionError` on invalid party ID, encoding failure, or
 /// underlying keygen errors.
 #[allow(clippy::too_many_arguments)]

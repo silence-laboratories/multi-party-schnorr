@@ -155,6 +155,14 @@ where
     G::Scalar: Serializable,
 {
     /// Create a new QC party for old participant.
+    ///
+    /// # Seed
+    ///
+    /// `seed` is the only source of randomness for this party: the polynomial, session id,
+    /// blinding value, chain-code contribution and `crypto_box` nonces are all derived from it with
+    /// `ChaCha20Rng`. It must be 32 bytes from a cryptographically secure RNG, fresh for every run,
+    /// kept secret and never reused: the same seed reproduces the same polynomial and the same
+    /// nonces under the same static keys.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         total_parties: u8,
@@ -441,6 +449,14 @@ where
     G::Scalar: Serializable,
 {
     /// Create a new QC party for old to new participant.
+    ///
+    /// # Seed
+    ///
+    /// `seed` is the only source of randomness for this party: the polynomial, session id,
+    /// blinding value, chain-code contribution and `crypto_box` nonces are all derived from it with
+    /// `ChaCha20Rng`. It must be 32 bytes from a cryptographically secure RNG, fresh for every run,
+    /// kept secret and never reused: the same seed reproduces the same polynomial and the same
+    /// nonces under the same static keys.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         total_parties: u8,
@@ -936,6 +952,14 @@ where
     G::Scalar: Serializable,
 {
     /// Create a new QC party for new participant.
+    ///
+    /// # Seed
+    ///
+    /// `seed` is the only source of randomness for this party: the polynomial, session id,
+    /// blinding value, chain-code contribution and `crypto_box` nonces are all derived from it with
+    /// `ChaCha20Rng`. It must be 32 bytes from a cryptographically secure RNG, fresh for every run,
+    /// kept secret and never reused: the same seed reproduces the same polynomial and the same
+    /// nonces under the same static keys.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         total_parties: u8,
