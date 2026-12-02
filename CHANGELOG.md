@@ -28,6 +28,8 @@
 
 ### Fixed
 
+- `sl-mpc-derive` AUDIT-101: `HardDeriveOutput` no longer derives `PartialEq`/`Eq`, its `Debug`
+  redacts `xi_prime` and `chain_code`, and both are overwritten on drop.
 - AUDIT-004: `KeygenParty<R2>::process` rejects a `KeygenMsg2` whose `c_i_list` does not
   hold exactly `n` ciphertexts addressed `from_party -> index` (`InvalidMsgCount` /
   `InvalidParticipantSet`) instead of panicking on an out-of-bounds index.
