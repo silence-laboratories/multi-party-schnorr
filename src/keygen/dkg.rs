@@ -17,7 +17,7 @@ use sl_mpc_mate::math::GroupPolynomial;
 
 use crate::common::{
     ser::Serializable,
-    traits::{GroupElem, InitRound, Round, RoundSize, ScalarReduce},
+    traits::{GroupElem, InitRound, Round, RoundSize, ScalarReduce, ValidPoint},
     utils::{
         calculate_final_session_id_with_commitments, decrypt_message, encrypt_message, BaseMessage, EncryptedData,
         HashBytes, SessionId,
@@ -48,7 +48,7 @@ pub const DKG_LABEL: &[u8] = b"SilenceLaboratories-Schnorr-DKG";
 )]
 pub struct KeygenParty<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     params: KeygenParams,
@@ -60,7 +60,7 @@ where
 
 impl<T, G> RoundSize for KeygenParty<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     fn message_count(&self) -> usize {
@@ -93,13 +93,13 @@ pub struct R0;
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(bound(
-        serialize = "G: Group + GroupEncoding",
-        deserialize = "G: Group + GroupEncoding"
+        serialize = "G: Group + GroupEncoding + ValidPoint",
+        deserialize = "G: Group + GroupEncoding + ValidPoint"
     ))
 )]
 pub struct R1<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     big_a_i: GroupPolynomial<G>,
     c_i_j: Vec<EncryptedData>,
@@ -488,6 +488,12 @@ where
             });
             if !well_addressed {
                 return Err(KeygenError::InvalidParticipantSet);
+            }
+
+            // Reject commitment points outside the prime-order subgroup
+            // (e.g. Ed25519 torsion), AUDIT-006.
+            if msg.big_a_i_poly.iter().any(|p| !p.is_valid_public_point()) {
+                return Err(KeygenError::ProofError);
             }
 
             let party_id = msg.party_id();
@@ -1326,5 +1332,23 @@ mod adversarial {
             right.process(to_right),
             Err(KeygenError::InvalidParticipantSet)
         ));
+    }
+
+    /// AUDIT-006: adding a torsion point to the Feldman coefficients must
+    /// not yield a torsioned group public key; honest parties abort.
+    #[test]
+    fn torsion_injection_in_dkg_is_rejected() {
+        use curve25519_dalek::constants::EIGHT_TORSION;
+
+        let mut r1 = round0();
+        for point in r1[ATTACKER].0.state.big_a_i.coeffs.iter_mut() {
+            *point += EIGHT_TORSION[1];
+        }
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::ProofError)));
+        }
     }
 }

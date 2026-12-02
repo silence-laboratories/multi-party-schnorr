@@ -20,7 +20,7 @@ use crate::common::utils::{serde_point, serde_vec_point};
 
 use crate::common::{
     get_lagrange_coeff,
-    traits::{BIP32Derive, GroupElem, ScalarReduce},
+    traits::{BIP32Derive, GroupElem, ScalarReduce, ValidPoint},
     utils::{EncryptedData, HashBytes, SessionId},
     DLogProof,
 };
@@ -50,7 +50,7 @@ pub struct KeygenMsg1 {
 #[derive(Clone)]
 pub struct KeygenMsg2<G>
 where
-    G: Group + ConstantTimeEq + GroupEncoding,
+    G: Group + ConstantTimeEq + GroupEncoding + ValidPoint,
     G::Scalar: ScalarReduce<[u8; 32]>,
 {
     /// Participant Id of the sender
@@ -85,7 +85,7 @@ where
 #[derive(Clone)]
 pub struct Keyshare<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     /// Threshold value
     pub threshold: u8,
@@ -111,7 +111,7 @@ where
     pub final_session_id: [u8; 32],
 }
 
-impl<G: Group + GroupEncoding> Keyshare<G> {
+impl<G: Group + GroupEncoding + ValidPoint> Keyshare<G> {
     pub fn public_key(&self) -> &G {
         &self.public_key
     }
@@ -213,7 +213,7 @@ fn finalize_soft_derive_child_hmac<G>(
     parent_pubkey: &G,
 ) -> Result<(G::Scalar, G, [u8; 32]), BIP32Error>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: BIP32Derive,
 {
     // Joint: one HMAC keyed by parent_chain_code
@@ -254,7 +254,7 @@ where
 
 impl<G> Keyshare<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     /// Start the key refresh protocol.
     /// If some parties lost their keyshare, they can recover their keyshare using this protocol.

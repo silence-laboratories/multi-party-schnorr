@@ -9,6 +9,7 @@ use elliptic_curve::{group::GroupEncoding, Group};
 use crate::common::utils::{HashBytes, SessionId};
 
 #[cfg(feature = "serde")]
+use crate::common::traits::ValidPoint;
 use crate::common::utils::serde_vec_point;
 
 /// Type for the QC protocol's broadcast message 1
@@ -42,7 +43,7 @@ pub struct QCP2PMsg1 {
 #[derive(Clone)]
 pub struct QCP2PMsg2<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     /// Participant index of the sender
     pub from_party: u8,
@@ -61,7 +62,7 @@ where
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct QCBroadcastMsg2<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     /// Participant index of the sender
     pub from_party: u8,

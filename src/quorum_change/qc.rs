@@ -19,7 +19,7 @@ use sl_mpc_mate::math::GroupPolynomial;
 use crate::{
     common::{
         ser::Serializable,
-        traits::{GroupElem, Round},
+        traits::{GroupElem, Round, ValidPoint},
         utils::{HashBytes, SessionId},
     },
     keygen::Keyshare,
@@ -46,7 +46,7 @@ pub const QC_COMMITMENT_2_LABEL: &[u8] = b"Schnorr-QC-commit2";
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct QCPartyOld<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     params: QCParams<G>,
@@ -58,7 +58,7 @@ where
 /// The QCPartyOldToNew is a state machine that implements the QuorumChange protocol for old to new participant.
 pub struct QCPartyOldToNew<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     params: QCParams<G>,
@@ -84,7 +84,7 @@ pub struct R0;
 
 pub struct R1Old<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     big_p_i_poly: GroupPolynomial<G>,
@@ -96,7 +96,7 @@ pub struct R1New;
 /// State of a QCPartyOld after processing the first message.
 pub struct R2Old<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     sid_i_list: Vec<SessionId>,
@@ -107,7 +107,7 @@ where
 /// State of a QCPartyOldToNew after processing the first message.
 pub struct R2OldToNew<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     final_session_id: SessionId,
@@ -129,7 +129,7 @@ pub struct R2New {
 /// State of a QCPartyOldToNew after processing p2p messages 1.
 pub struct R3OldToNew<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     final_session_id: SessionId,
@@ -151,7 +151,7 @@ pub struct R3New {
 
 impl<G> QCPartyOld<R0, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     /// Create a new QC party for old participant.
@@ -409,7 +409,7 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into()) {
+            if big_p_i_poly.iter().any(|p| p.is_identity().into() || !p.is_valid_public_point()) {
                 return Err(QCError::InvalidMessage);
             }
 
@@ -434,7 +434,7 @@ where
 
 impl<G> QCPartyOldToNew<R0, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
     G::Scalar: Serializable,
 {
     /// Create a new QC party for old to new participant.
@@ -828,7 +828,7 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into()) {
+            if big_p_i_poly.iter().any(|p| p.is_identity().into() || !p.is_valid_public_point()) {
                 return Err(QCError::InvalidMessage);
             }
 
@@ -1204,7 +1204,7 @@ where
                 return Err(QCError::InvalidMessage);
             }
 
-            if big_p_i_poly.iter().any(|p| p.is_identity().into()) {
+            if big_p_i_poly.iter().any(|p| p.is_identity().into() || !p.is_valid_public_point()) {
                 return Err(QCError::InvalidMessage);
             }
 

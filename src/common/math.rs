@@ -15,13 +15,14 @@ use sl_mpc_mate::math::Polynomial;
 #[cfg(feature = "vrf")]
 use sl_mpc_mate::math::GroupPolynomial;
 
+use crate::common::traits::ValidPoint;
 use crate::{
     common::ser,
     keygen::{KeyRefreshData, KeygenError},
 };
 
 #[cfg(feature = "vrf")]
-use crate::common::traits::GroupElem;
+use crate::common::traits::{GroupElem, ValidPoint};
 
 /// Additive public key shares
 #[cfg(feature = "vrf")]
@@ -85,7 +86,7 @@ pub fn get_lagrange_coeff<G: Group>(
     coeff
 }
 
-pub fn schnorr_split_private_key<G: Group + GroupEncoding, R: CryptoRng + RngCore>(
+pub fn schnorr_split_private_key<G: Group + GroupEncoding + ValidPoint, R: CryptoRng + RngCore>(
     private_key: &G::Scalar,
     t: u8,
     n: u8,
@@ -124,7 +125,7 @@ where
 }
 
 /// Split the private keys into shares,
-pub fn schnorr_split_private_key_with_lost<G: Group + GroupEncoding, R: CryptoRng + RngCore>(
+pub fn schnorr_split_private_key_with_lost<G: Group + GroupEncoding + ValidPoint, R: CryptoRng + RngCore>(
     private_key: &G::Scalar,
     t: u8,
     n: u8,

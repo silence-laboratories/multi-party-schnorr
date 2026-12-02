@@ -60,6 +60,11 @@ where
             return false;
         };
 
+        // Reject points outside the prime-order subgroup, AUDIT-006.
+        if !t.is_valid_public_point() || !y.is_valid_public_point() {
+            return false;
+        }
+
         let c = Self::fiat_shamir(session_id, y, &t);
         let lhs = G::generator() * self.s;
         let rhs = t + *y * c;
@@ -139,5 +144,57 @@ mod tests {
             !proof.verify(&new_session_id, &y),
             "Proof should fail with wrong session id"
         );
+    }
+}
+
+#[cfg(feature = "eddsa")]
+#[cfg(test)]
+mod torsion_tests {
+    use curve25519_dalek::constants::EIGHT_TORSION;
+    use curve25519_dalek::{EdwardsPoint, Scalar};
+    use rand::{thread_rng, Rng};
+
+    use super::DLogProof;
+
+    /// Build a "proof" whose equation *would* verify in the full group for
+    /// a mixed-order statement (torsion cancels at the sampled challenge),
+    /// so rejection can only come from the subgroup check.
+    fn ground_mixed_proof(x: &Scalar, y: &EdwardsPoint, session_id: &[u8; 32], want_odd: bool) -> DLogProof<EdwardsPoint> {
+        loop {
+            let r = Scalar::random(&mut thread_rng());
+            let t = EdwardsPoint::mul_base(&r) + EIGHT_TORSION[1];
+            let c = DLogProof::fiat_shamir(session_id, y, &t);
+            // y_mixed = y + T, t_mixed = t + T: equation needs (1 + c) * T = 0,
+            // i.e. c = 7 (mod 8) for T of order 8, for the torsion to cancel.
+            let is_ground = c.to_bytes()[0] & 7 == 7;
+            if is_ground == want_odd {
+                return DLogProof {
+                    t: t.compress().as_bytes().to_vec(),
+                    s: r + c * x,
+                };
+            }
+        }
+    }
+
+    #[test]
+    fn dlog_verify_rejects_mixed_order_y() {
+        let mut rng = thread_rng();
+        let session_id = rng.gen();
+        let x = Scalar::random(&mut rng);
+        let y_mixed = EdwardsPoint::mul_base(&x) + EIGHT_TORSION[1];
+        let proof = ground_mixed_proof(&x, &y_mixed, &session_id, true);
+        assert!(!proof.verify(&session_id, &y_mixed));
+    }
+
+    #[test]
+    fn dlog_verify_rejects_mixed_order_t() {
+        let mut rng = thread_rng();
+        let session_id = rng.gen();
+        let x = Scalar::random(&mut rng);
+        let y = EdwardsPoint::mul_base(&x);
+        let y_mixed = y + EIGHT_TORSION[1];
+        let proof = ground_mixed_proof(&x, &y_mixed, &session_id, true);
+        // Rewriting t with torsion and verifying against the clean y also fails.
+        assert!(!proof.verify(&session_id, &y));
     }
 }

@@ -43,6 +43,17 @@
   single-use, rollback-protected storage and deleted after use. Re-running a stored
   `R0`/`R1` state with different inbound messages still leaks the share and is the host's
   responsibility to prevent.
+- AUDIT-006: prime-order subgroup validation for Ed25519 points. New
+  [`ValidPoint::is_valid_public_point`](src/common/mod.rs) hook
+  (`GroupElem` now requires it): `EdwardsPoint` checks
+  `is_torsion_free()`, prime-order curves (`secp256k1`, Pallas) accept any
+  point. Enforced at `serde_point` / `serde_vec_point` deserialization,
+  `DLogProof::verify` (proof commitment `t` and statement `y`), DKG round 2
+  (Feldman coefficients), EdDSA signing round 2 (peer nonce `R_j`), and
+  quorum change round 2 (Feldman coefficients). This rejects mixed-order
+  points that previously passed Feldman/DLog checks whenever the torsion
+  cancelled; no wire format change. Custom `GroupElem` implementations
+  outside the crate must now also implement `ValidPoint`.
 - [`sl-mpc-vrf`](crates/sl-mpc-vrf/): VRF eval / DKG re-entry guards and transcript-bound
   proof nonces (see that crate’s changelog). EdDSA keygen/sign DLog nonces already mixed
   `final_sid` into the RNG seed; MLSAG DH-tuple proof nonces now do the same.

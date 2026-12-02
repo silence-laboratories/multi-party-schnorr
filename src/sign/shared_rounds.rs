@@ -28,7 +28,7 @@ use ff::Field;
 use crate::{
     common::{
         get_lagrange_coeff,
-        traits::{GroupElem, Round, ScalarReduce},
+        traits::{GroupElem, Round, ScalarReduce, ValidPoint},
         utils::{calculate_final_session_id_with_commitments, HashBytes, SessionId},
         DLogProof, Legacy, SoftDeriveChildHmac,
     },
@@ -59,7 +59,7 @@ use super::{
 )]
 struct Params<G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     party_id: u8,
     threshold: u8,
@@ -74,7 +74,7 @@ where
 /// Manual `Zeroize` for `Params`: the shamir share and additive offset are
 /// secret, the derived public key is public, so only the scalar fields are
 /// overwritten (with the zero scalar) and the message buffer is zeroised.
-impl<G: Group + GroupEncoding> Zeroize for Params<G> {
+impl<G: Group + GroupEncoding + ValidPoint> Zeroize for Params<G> {
     fn zeroize(&mut self) {
         self.shamir_share = G::Scalar::default();
         self.additive_offset = G::Scalar::default();
@@ -84,7 +84,7 @@ impl<G: Group + GroupEncoding> Zeroize for Params<G> {
 
 /// Zeroise `Params` on drop (covers `Err` returns from `process(self)`,
 /// which consumes the party and then drops it).
-impl<G: Group + GroupEncoding> Drop for Params<G> {
+impl<G: Group + GroupEncoding + ValidPoint> Drop for Params<G> {
     fn drop(&mut self) {
         self.zeroize();
     }
@@ -117,7 +117,7 @@ impl<G: Group + GroupEncoding> Drop for Params<G> {
 )]
 pub struct SignerParty<T, G>
 where
-    G: Group + GroupEncoding,
+    G: Group + GroupEncoding + ValidPoint,
 {
     params: Params<G>,
     pub(crate) rand_params: SignEntropy<G>,
@@ -132,7 +132,7 @@ pub struct R0;
 
 /// Round 1 state of Signer party
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct R1<G: Group + GroupEncoding> {
+pub struct R1<G: Group + GroupEncoding + ValidPoint> {
     #[cfg_attr(feature = "serde", serde(with = "serde_point"))]
     big_r_i: G,
     commitment_r_i: [u8; 32],
@@ -141,7 +141,7 @@ pub struct R1<G: Group + GroupEncoding> {
 /// Round 2 state of Signer party
 /// State before processing all SignMsg2 messages
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct R2<G: Group + GroupEncoding> {
+pub struct R2<G: Group + GroupEncoding + ValidPoint> {
     final_session_id: SessionId,
     #[cfg_attr(feature = "serde", serde(with = "serde_point"))]
     big_r_i: G,
@@ -156,8 +156,8 @@ pub struct R2<G: Group + GroupEncoding> {
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(bound(
-        serialize = "G: Group + GroupEncoding, G::Scalar: Serializable",
-        deserialize = "G: Group + GroupEncoding, G::Scalar: Serializable"
+        serialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable",
+        deserialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable"
     ))
 )]
 pub struct SignReady<G: Group> {
@@ -178,8 +178,8 @@ pub struct SignReady<G: Group> {
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(bound(
-        serialize = "G: Group + GroupEncoding, G::Scalar: Serializable",
-        deserialize = "G: Group + GroupEncoding, G::Scalar: Serializable"
+        serialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable",
+        deserialize = "G: Group + GroupEncoding + ValidPoint, G::Scalar: Serializable"
     ))
 )]
 pub struct PartialSign<G: Group> {
@@ -497,7 +497,7 @@ impl Round for SignerParty<R2<EdwardsPoint>, EdwardsPoint> {
             let msg_big_r_i = EdwardsPoint::from_bytes(&encoding)
                 .into_option()
                 .ok_or(SignError::InvalidBigRi)?;
-            if msg_big_r_i.is_identity().into() {
+            if msg_big_r_i.is_identity().into() || !msg_big_r_i.is_valid_public_point() {
                 return Err(SignError::InvalidBigRi);
             }
 
@@ -736,7 +736,7 @@ impl Round for SignerParty<R2<RedPallasPoint>, RedPallasPoint> {
     }
 }
 
-fn hash_commitment_r_i<G: Group + GroupEncoding>(
+fn hash_commitment_r_i<G: Group + GroupEncoding + ValidPoint>(
     session_id: &SessionId,
     party_id: u8,
     big_r_i: &G,
@@ -752,7 +752,7 @@ fn hash_commitment_r_i<G: Group + GroupEncoding>(
         .into()
 }
 
-fn verify_commitment_r_i<G: Group + GroupEncoding>(
+fn verify_commitment_r_i<G: Group + GroupEncoding + ValidPoint>(
     sid: &SessionId,
     pid: u8,
     big_r_i: &G,
