@@ -467,6 +467,20 @@ where
                 return Err(KeygenError::InvalidParticipantSet);
             }
 
+            // Peer-supplied ciphertext list: exactly one entry per party, and
+            // every entry addressed from `msg.from_party` to its list index.
+            // Checked before any indexing so a malformed message is an error,
+            // not a panic.
+            if msg.c_i_list.len() != self.params.n as usize {
+                return Err(KeygenError::InvalidMsgCount);
+            }
+            let well_addressed = msg.c_i_list.iter().enumerate().all(|(idx, c)| {
+                c.sender_pid == msg.from_party && c.receiver_pid as usize == idx
+            });
+            if !well_addressed {
+                return Err(KeygenError::InvalidParticipantSet);
+            }
+
             // 12.6(b)-i Verify commitments.
             let party_id = msg.party_id();
             let sid = &self.state.sid_i_list[party_id as usize];
@@ -1062,5 +1076,117 @@ mod test {
         run_dkg_session::<5, 10, ProjectivePoint>();
         run_dkg_session::<10, 10, ProjectivePoint>();
         run_dkg_session::<9, 20, ProjectivePoint>();
+    }
+}
+
+/// Tests with a malicious participant that rewrites its own round-1 state and
+/// re-commits to the rewritten data, so the commitment opens correctly.
+#[cfg(all(test, feature = "eddsa"))]
+mod adversarial {
+    use curve25519_dalek::EdwardsPoint;
+
+    use super::*;
+    use crate::keygen::utils::setup_keygen;
+
+    type G = EdwardsPoint;
+    type R1Party = KeygenParty<R1<G>, G>;
+    type R2Party = KeygenParty<R2, G>;
+
+    const ATTACKER: usize = 1;
+
+    /// Run round 0 of a 2-of-3 DKG for every party.
+    fn round0() -> Vec<(R1Party, KeygenMsg1)> {
+        setup_keygen::<G>(2, 3)
+            .map(|p| p.process(()).unwrap())
+            .collect()
+    }
+
+    /// Recompute the party's commitment after its state was rewritten.
+    fn recommit(p: &mut R1Party) -> KeygenMsg1 {
+        let commitment = hash_commitment(
+            &p.rand_params.session_id,
+            p.params.party_id,
+            &p.state.big_a_i.coeffs,
+            &p.state.c_i_j,
+            &p.rand_params.r_i,
+        );
+        p.state.commitment = commitment;
+
+        KeygenMsg1 {
+            from_party: p.params.party_id,
+            session_id: p.rand_params.session_id,
+            commitment,
+        }
+    }
+
+    /// Run round 1 for every party, all seeing the same round-1 messages.
+    fn round1(parties: Vec<(R1Party, KeygenMsg1)>) -> (Vec<R2Party>, Vec<KeygenMsg2<G>>) {
+        let msgs1: Vec<_> = parties.iter().map(|(_, m)| m.clone()).collect();
+        parties
+            .into_iter()
+            .map(|(p, _)| p.process(msgs1.clone()).unwrap())
+            .unzip()
+    }
+
+    /// Run round 2 for every honest party and return their results.
+    fn honest_round2(
+        parties: Vec<R2Party>,
+        msgs2: &[KeygenMsg2<G>],
+    ) -> Vec<Result<Keyshare<G>, KeygenError>> {
+        parties
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| *idx != ATTACKER)
+            .map(|(_, p)| p.process(msgs2.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn short_ciphertext_list_is_rejected() {
+        let mut r1 = round0();
+        r1[ATTACKER].0.state.c_i_j.clear();
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidMsgCount)));
+        }
+    }
+
+    #[test]
+    fn long_ciphertext_list_is_rejected() {
+        let mut r1 = round0();
+        let extra = r1[ATTACKER].0.state.c_i_j[0].clone();
+        r1[ATTACKER].0.state.c_i_j.push(extra);
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidMsgCount)));
+        }
+    }
+
+    #[test]
+    fn misaddressed_ciphertext_is_rejected() {
+        let mut r1 = round0();
+        r1[ATTACKER].0.state.c_i_j.swap(0, 2);
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidParticipantSet)));
+        }
+    }
+
+    #[test]
+    fn wrong_sender_pid_is_rejected() {
+        let mut r1 = round0();
+        r1[ATTACKER].0.state.c_i_j[0].sender_pid = 2;
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        for res in honest_round2(r2, &msgs2) {
+            assert!(matches!(res, Err(KeygenError::InvalidParticipantSet)));
+        }
     }
 }

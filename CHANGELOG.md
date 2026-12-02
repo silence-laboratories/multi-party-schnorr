@@ -19,6 +19,9 @@
 
 ### Fixed
 
+- AUDIT-004: `KeygenParty<R2>::process` rejects a `KeygenMsg2` whose `c_i_list` does not
+  hold exactly `n` ciphertexts addressed `from_party -> index` (`InvalidMsgCount` /
+  `InvalidParticipantSet`) instead of panicking on an out-of-bounds index.
 - [`sl-mpc-vrf`](crates/sl-mpc-vrf/): VRF eval / DKG re-entry guards and transcript-bound
   proof nonces (see that crate’s changelog). EdDSA keygen/sign DLog nonces already mixed
   `final_sid` into the RNG seed; MLSAG DH-tuple proof nonces now do the same.
