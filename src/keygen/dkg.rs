@@ -318,6 +318,7 @@ where
             &big_a_i,
             &c_i_j,
             &self.rand_params.r_i,
+            &self.rand_params.chain_code_id,
         );
 
         // 12.2(f)
@@ -462,7 +463,10 @@ where
     fn process(self, messages: Self::Input) -> Result<Self::Output, Self::Error> {
         let messages = validate_input_messages(messages, self.params.n)?;
 
-        messages.iter().try_for_each(|msg| {
+        // Per sender: verify the message and decrypt the ciphertext addressed
+        // to this party. The plaintext is needed here because the sender's
+        // round-1 commitment also binds the chain-code contribution inside it.
+        let plaintexts = messages.iter().map(|msg| {
             if msg.session_id != self.state.final_session_id {
                 return Err(KeygenError::InvalidParticipantSet);
             }
@@ -481,12 +485,28 @@ where
                 return Err(KeygenError::InvalidParticipantSet);
             }
 
-            // 12.6(b)-i Verify commitments.
             let party_id = msg.party_id();
+
+            let encrypted_d_i = &msg.c_i_list[self.params.party_id as usize];
+            let sender_pubkey = find_enc_key(party_id, &self.params.party_enc_keys)
+                .ok_or(KeygenError::InvalidPid)?;
+            let plaintext = Zeroizing::new(
+                decrypt_message(&self.params.dec_key, sender_pubkey, encrypted_d_i)
+                    .ok_or(KeygenError::DecryptionError)?,
+            );
+            let chain_code_id: [u8; 32] = plaintext[32..].try_into().unwrap();
+
+            // 12.6(b)-i Verify commitments.
             let sid = &self.state.sid_i_list[party_id as usize];
             let commitment = &self.state.commitment_list[party_id as usize];
-            let commit_hash =
-                hash_commitment(sid, party_id, &msg.big_a_i_poly, &msg.c_i_list, &msg.r_i);
+            let commit_hash = hash_commitment(
+                sid,
+                party_id,
+                &msg.big_a_i_poly,
+                &msg.c_i_list,
+                &msg.r_i,
+                &chain_code_id,
+            );
             let commit_cond = bool::from(commit_hash.ct_eq(commitment));
 
             // 12.6(b)-ii Verify DLog proofs
@@ -510,25 +530,17 @@ where
                 return Err(KeygenError::ProofError);
             }
 
-            Ok::<(), KeygenError>(())
-        })?;
+            Ok::<_, KeygenError>(plaintext)
+        })
+        .collect::<Result<Vec<_>, KeygenError>>()?;
 
         let mut d_i_vals = Vec::with_capacity(messages.len());
 
         let mut chain_code_sids: Vec<[u8; 32]> = Vec::with_capacity(messages.len());
 
         // 12.6(c)
-        for (party_id, msg) in messages.iter().enumerate() {
+        for (party_id, plaintext) in plaintexts.iter().enumerate() {
             let party_id = party_id as u8;
-
-            let encrypted_d_i = &msg.c_i_list[self.params.party_id as usize];
-            let sender_pubkey = find_enc_key(msg.party_id(), &self.params.party_enc_keys)
-                .ok_or(KeygenError::InvalidPid)?;
-
-            let plaintext = Zeroizing::new(
-                decrypt_message(&self.params.dec_key, sender_pubkey, encrypted_d_i)
-                    .ok_or(KeygenError::DecryptionError)?,
-            );
 
             // Decode the scalar from the bytes.
             let mut encoding = <G::Scalar as PrimeField>::Repr::default();
@@ -698,12 +710,19 @@ where
     }
 }
 
+/// Round-1 commitment of a party.
+///
+/// `chain_code_id` is the chain-code contribution the sender placed inside
+/// every per-recipient ciphertext. Binding it here makes a sender that
+/// encrypts different contributions to different recipients fail the check of
+/// at least one honest party, so all parties derive the same `root_chain_code`.
 fn hash_commitment<G: GroupElem>(
     session_id: &SessionId,
     party_id: u8,
     big_f_i_vec: &[G],
     ciphertexts: &[EncryptedData],
     r_i: &[u8; 32],
+    chain_code_id: &[u8; 32],
 ) -> HashBytes {
     let mut hasher = Sha256::new()
         .chain_update(b"SL-Keygen-Commitment")
@@ -716,6 +735,7 @@ fn hash_commitment<G: GroupElem>(
         sha2::Digest::update(&mut hasher, bytemuck::bytes_of(c));
     }
     sha2::Digest::update(&mut hasher, r_i);
+    sha2::Digest::update(&mut hasher, chain_code_id);
     hasher.finalize().into()
 }
 
@@ -1109,6 +1129,7 @@ mod adversarial {
             &p.state.big_a_i.coeffs,
             &p.state.c_i_j,
             &p.rand_params.r_i,
+            &p.rand_params.chain_code_id,
         );
         p.state.commitment = commitment;
 
@@ -1188,5 +1209,64 @@ mod adversarial {
         for res in honest_round2(r2, &msgs2) {
             assert!(matches!(res, Err(KeygenError::InvalidParticipantSet)));
         }
+    }
+
+    /// AUDIT-001: a sender that encrypts a different chain-code contribution
+    /// to one recipient must not make honest parties finish with different
+    /// `root_chain_code` values.
+    #[test]
+    fn chain_code_equivocation_is_detected() {
+        use rand::thread_rng;
+
+        const VICTIM: usize = 2;
+
+        let mut r1 = round0();
+        {
+            let a = &mut r1[ATTACKER].0;
+            let ek = find_enc_key(VICTIM as u8, &a.params.party_enc_keys)
+                .unwrap()
+                .clone();
+            let d = a
+                .rand_params
+                .polynomial
+                .evaluate_at(&<G as Group>::Scalar::from((VICTIM + 1) as u64));
+
+            let mut plaintext = [0u8; 64];
+            plaintext[..32].copy_from_slice(d.to_repr().as_ref());
+            plaintext[32..].copy_from_slice(&[0xAA; 32]);
+            assert_ne!(&plaintext[32..], &a.rand_params.chain_code_id);
+
+            a.state.c_i_j[VICTIM] = encrypt_message(
+                (&a.params.dec_key, a.params.party_id),
+                (&ek, VICTIM as u8),
+                &plaintext,
+                &mut thread_rng(),
+            )
+            .unwrap();
+        }
+        // The attacker commits to its real contribution, as it must commit to one value.
+        r1[ATTACKER].1 = recommit(&mut r1[ATTACKER].0);
+
+        let (r2, msgs2) = round1(r1);
+        let results = honest_round2(r2, &msgs2);
+
+        // honest parties are 0 and 2; party 2 holds the diverging contribution.
+        assert!(results[0].is_ok());
+        assert!(matches!(results[1], Err(KeygenError::ProofError)));
+    }
+
+    /// Honest runs still agree on `root_chain_code` and public key.
+    #[test]
+    fn honest_parties_agree_on_chain_code() {
+        let (r2, msgs2) = round1(round0());
+        let shares: Vec<_> = r2
+            .into_iter()
+            .map(|p| p.process(msgs2.clone()).unwrap())
+            .collect();
+
+        assert!(shares
+            .iter()
+            .all(|s| s.root_chain_code == shares[0].root_chain_code
+                && s.public_key == shares[0].public_key));
     }
 }

@@ -22,6 +22,12 @@
 - AUDIT-004: `KeygenParty<R2>::process` rejects a `KeygenMsg2` whose `c_i_list` does not
   hold exactly `n` ciphertexts addressed `from_party -> index` (`InvalidMsgCount` /
   `InvalidParticipantSet`) instead of panicking on an out-of-bounds index.
+- AUDIT-001: the DKG round-1 commitment now also binds the sender's chain-code
+  contribution (`chain_code_id`). Each recipient checks it against the value inside its own
+  ciphertext, so a sender that encrypts different contributions to different parties makes
+  an honest party abort (`ProofError`) instead of yielding diverging `root_chain_code`
+  values. Wire format is unchanged; the commitment hash is, so all DKG participants must run
+  the same version.
 - [`sl-mpc-vrf`](crates/sl-mpc-vrf/): VRF eval / DKG re-entry guards and transcript-bound
   proof nonces (see that crate’s changelog). EdDSA keygen/sign DLog nonces already mixed
   `final_sid` into the RNG seed; MLSAG DH-tuple proof nonces now do the same.
