@@ -11,6 +11,11 @@
   [`decode_alpha`](src/keygen/rerandomize.rs), [`derive_rk`](src/keygen/rerandomize.rs),
   [`verify_rk`](src/keygen/rerandomize.rs). Rejects zero α, identity `rk`, and non-canonical
   encodings (`ZeroAlpha`, `IdentityRk`, `InvalidAlphaEncoding`, `RkMismatch`).
+- `SignerParty::try_new` / `try_new_with_format` (EdDSA, Taproot, RedPallas) and
+  `DeriveParty::try_new`: fallible constructors that return
+  `SignError::InvalidKeyDerivation` / `DeriveError::InvalidDerivationPath` for a derivation
+  path that cannot be applied (hardened component, `Bip32Public` on RedPallas, unparsable
+  string). `new` / `new_with_format` keep their signatures and now document that they panic.
 
 ### Changed
 
@@ -61,6 +66,10 @@
   `total_parties` (`InvalidParticipantSet`), and the Lagrange coefficient code evaluates
   `id + 1` in `u64`, so id 255 no longer overflows `u8` (panic with overflow checks, a zero
   coefficient and an invalid signature without them).
+- AUDIT-010: Taproot `SignReady` / `PartialSign` `process` return `SignError`
+  (`InvalidDigest`, `InvalidKeyDerivation`, `InvalidThreshold`) instead of panicking on a
+  tampered persisted state (message that is not 32 bytes, identity public key, empty
+  participant list).
 
 ## [1.3.0-pre.6] - 2026-06-26
 

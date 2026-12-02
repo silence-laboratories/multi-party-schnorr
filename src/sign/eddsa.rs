@@ -252,4 +252,29 @@ mod tests {
         // an in-range id is still accepted
         assert!(round1_with_peer_id(2).is_none());
     }
+
+    #[test]
+    fn try_new_returns_err_for_hardened_path() {
+        use crate::sign::SignError;
+
+        let shares = run_keygen::<2, 2, EdwardsPoint>();
+        let ks = Arc::new(shares[0].clone());
+        let mut rng = rand::thread_rng();
+
+        let r = SignerParty::<_, EdwardsPoint>::try_new(
+            ks.clone(),
+            TEST_SIGN_MESSAGE.to_vec(),
+            "m/0'".parse().unwrap(),
+            &mut rng,
+        );
+        assert!(matches!(r, Err(SignError::InvalidKeyDerivation)));
+
+        assert!(SignerParty::<_, EdwardsPoint>::try_new(
+            ks,
+            TEST_SIGN_MESSAGE.to_vec(),
+            "m/0".parse().unwrap(),
+            &mut rng,
+        )
+        .is_ok());
+    }
 }

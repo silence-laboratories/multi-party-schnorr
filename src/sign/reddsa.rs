@@ -229,4 +229,18 @@ mod tests {
     fn sign_3_5() {
         run_sign_both_formats::<3, 5, 3>();
     }
+
+    #[test]
+    fn try_new_with_bip32_public_returns_err() {
+        use crate::sign::SignError;
+
+        let shares = run_keygen::<2, 2, RedPallasPoint>();
+        let r = SignerParty::<_, RedPallasPoint>::try_new_with_format::<_, Bip32Public>(
+            Arc::new(shares[0].clone()),
+            b"msg".to_vec(),
+            "m/0".parse().unwrap(),
+            &mut rand::thread_rng(),
+        );
+        assert!(matches!(r, Err(SignError::InvalidKeyDerivation)));
+    }
 }

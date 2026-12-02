@@ -197,6 +197,11 @@ pub struct PartialSign<G: Group> {
 #[cfg(feature = "eddsa")]
 impl SignerParty<R0, EdwardsPoint> {
     /// Create a new signer party ([`Legacy`] soft-derivation HMAC layout).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied (for example a hardened
+    /// component). Use [`Self::try_new`] to handle untrusted paths.
     pub fn new<R: CryptoRng + RngCore>(
         keyshare: Arc<Keyshare<EdwardsPoint>>,
         message: Vec<u8>,
@@ -206,7 +211,24 @@ impl SignerParty<R0, EdwardsPoint> {
         Self::new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
     }
 
+    /// Fallible variant of [`Self::new`]: returns
+    /// [`SignError::InvalidKeyDerivation`] instead of panicking when the
+    /// derivation path cannot be applied.
+    pub fn try_new<R: CryptoRng + RngCore>(
+        keyshare: Arc<Keyshare<EdwardsPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError> {
+        Self::try_new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
+    }
+
     /// Create a new signer party with an explicit soft-derivation HMAC format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied. Use
+    /// [`Self::try_new_with_format`] to handle untrusted paths.
     pub fn new_with_format<R, F>(
         keyshare: Arc<Keyshare<EdwardsPoint>>,
         message: Vec<u8>,
@@ -217,10 +239,26 @@ impl SignerParty<R0, EdwardsPoint> {
         R: CryptoRng + RngCore,
         F: SoftDeriveChildHmac<EdwardsPoint>,
     {
-        let (additive_offset, derived_public_key) =
-            keyshare.derive_with_offset::<F>(&derivation_path).unwrap();
+        Self::try_new_with_format::<R, F>(keyshare, message, derivation_path, rng)
+            .expect("derivation path cannot be applied to this keyshare")
+    }
 
-        Self {
+    /// Fallible variant of [`Self::new_with_format`].
+    pub fn try_new_with_format<R, F>(
+        keyshare: Arc<Keyshare<EdwardsPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError>
+    where
+        R: CryptoRng + RngCore,
+        F: SoftDeriveChildHmac<EdwardsPoint>,
+    {
+        let (additive_offset, derived_public_key) = keyshare
+            .derive_with_offset::<F>(&derivation_path)
+            .map_err(|_| SignError::InvalidKeyDerivation)?;
+
+        Ok(Self {
             params: Params {
                 party_id: keyshare.party_id(),
                 threshold: keyshare.threshold,
@@ -234,13 +272,18 @@ impl SignerParty<R0, EdwardsPoint> {
             final_session_id: keyshare.final_session_id,
             rand_params: SignEntropy::generate(rng),
             state: R0,
-        }
+        })
     }
 }
 
 #[cfg(feature = "taproot")]
 impl SignerParty<R0, k256::ProjectivePoint> {
     /// Create a new signer party ([`Legacy`] soft-derivation HMAC layout).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied (for example a hardened
+    /// component). Use [`Self::try_new`] to handle untrusted paths.
     pub fn new<R: CryptoRng + RngCore>(
         keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
         message: [u8; 32],
@@ -250,7 +293,24 @@ impl SignerParty<R0, k256::ProjectivePoint> {
         Self::new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
     }
 
+    /// Fallible variant of [`Self::new`]: returns
+    /// [`SignError::InvalidKeyDerivation`] instead of panicking when the
+    /// derivation path cannot be applied.
+    pub fn try_new<R: CryptoRng + RngCore>(
+        keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
+        message: [u8; 32],
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError> {
+        Self::try_new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
+    }
+
     /// Create a new signer party with an explicit soft-derivation HMAC format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied. Use
+    /// [`Self::try_new_with_format`] to handle untrusted paths.
     pub fn new_with_format<R, F>(
         keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
         message: [u8; 32],
@@ -261,10 +321,26 @@ impl SignerParty<R0, k256::ProjectivePoint> {
         R: CryptoRng + RngCore,
         F: SoftDeriveChildHmac<k256::ProjectivePoint>,
     {
-        let (additive_offset, derived_public_key) =
-            keyshare.derive_with_offset::<F>(&derivation_path).unwrap();
+        Self::try_new_with_format::<R, F>(keyshare, message, derivation_path, rng)
+            .expect("derivation path cannot be applied to this keyshare")
+    }
 
-        Self {
+    /// Fallible variant of [`Self::new_with_format`].
+    pub fn try_new_with_format<R, F>(
+        keyshare: Arc<Keyshare<k256::ProjectivePoint>>,
+        message: [u8; 32],
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError>
+    where
+        R: CryptoRng + RngCore,
+        F: SoftDeriveChildHmac<k256::ProjectivePoint>,
+    {
+        let (additive_offset, derived_public_key) = keyshare
+            .derive_with_offset::<F>(&derivation_path)
+            .map_err(|_| SignError::InvalidKeyDerivation)?;
+
+        Ok(Self {
             params: Params {
                 party_id: keyshare.party_id(),
                 threshold: keyshare.threshold,
@@ -278,13 +354,18 @@ impl SignerParty<R0, k256::ProjectivePoint> {
             final_session_id: keyshare.final_session_id,
             rand_params: SignEntropy::generate(rng),
             state: R0,
-        }
+        })
     }
 }
 
 #[cfg(feature = "redpallas")]
 impl SignerParty<R0, RedPallasPoint> {
     /// Create a new signer party (RedDSA / RedPallas, [`Legacy`] soft-derivation HMAC layout).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied (for example a hardened
+    /// component). Use [`Self::try_new`] to handle untrusted paths.
     pub fn new<R: CryptoRng + RngCore>(
         keyshare: Arc<Keyshare<RedPallasPoint>>,
         message: Vec<u8>,
@@ -294,7 +375,24 @@ impl SignerParty<R0, RedPallasPoint> {
         Self::new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
     }
 
+    /// Fallible variant of [`Self::new`]: returns
+    /// [`SignError::InvalidKeyDerivation`] instead of panicking when the
+    /// derivation path cannot be applied.
+    pub fn try_new<R: CryptoRng + RngCore>(
+        keyshare: Arc<Keyshare<RedPallasPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError> {
+        Self::try_new_with_format::<R, Legacy>(keyshare, message, derivation_path, rng)
+    }
+
     /// Create a new signer party with an explicit soft-derivation HMAC format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `derivation_path` cannot be applied. Use
+    /// [`Self::try_new_with_format`] to handle untrusted paths.
     pub fn new_with_format<R, F>(
         keyshare: Arc<Keyshare<RedPallasPoint>>,
         message: Vec<u8>,
@@ -305,10 +403,26 @@ impl SignerParty<R0, RedPallasPoint> {
         R: CryptoRng + RngCore,
         F: SoftDeriveChildHmac<RedPallasPoint>,
     {
-        let (additive_offset, derived_public_key) =
-            keyshare.derive_with_offset::<F>(&derivation_path).unwrap();
+        Self::try_new_with_format::<R, F>(keyshare, message, derivation_path, rng)
+            .expect("derivation path cannot be applied to this keyshare")
+    }
 
-        Self {
+    /// Fallible variant of [`Self::new_with_format`].
+    pub fn try_new_with_format<R, F>(
+        keyshare: Arc<Keyshare<RedPallasPoint>>,
+        message: Vec<u8>,
+        derivation_path: DerivationPath,
+        rng: &mut R,
+    ) -> Result<Self, SignError>
+    where
+        R: CryptoRng + RngCore,
+        F: SoftDeriveChildHmac<RedPallasPoint>,
+    {
+        let (additive_offset, derived_public_key) = keyshare
+            .derive_with_offset::<F>(&derivation_path)
+            .map_err(|_| SignError::InvalidKeyDerivation)?;
+
+        Ok(Self {
             params: Params {
                 party_id: keyshare.party_id(),
                 threshold: keyshare.threshold,
@@ -322,7 +436,7 @@ impl SignerParty<R0, RedPallasPoint> {
             final_session_id: keyshare.final_session_id,
             rand_params: SignEntropy::generate(rng),
             state: R0,
-        }
+        })
     }
 }
 

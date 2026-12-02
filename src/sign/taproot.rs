@@ -71,9 +71,10 @@ impl Round for SignReady<ProjectivePoint> {
     fn process(self, _: Self::Input) -> Result<Self::Output, Self::Error> {
         use elliptic_curve::point::AffineCoordinates;
         if self.message.len() != 32 {
-            panic!("Message must be 32 bytes, this is a bug");
+            return Err(SignError::InvalidDigest);
         }
-        let x_only_pubkey = taproot_public_key(&self.public_key).unwrap();
+        let x_only_pubkey =
+            taproot_public_key(&self.public_key).ok_or(SignError::InvalidKeyDerivation)?;
         let tweak: [u8; 32] = Sha256::new()
             .chain_update(TAP_TWEAK_HASH)
             .chain_update(x_only_pubkey.to_bytes())
@@ -99,8 +100,9 @@ impl Round for SignReady<ProjectivePoint> {
         }
 
         let parties = self.pid_list.len();
-        let mut tweaked_share =
-            internal_share + (tweak_scalar * Scalar::from(parties as u64).invert().unwrap());
+        let parties_inv: Scalar = Option::from(Scalar::from(parties as u64).invert())
+            .ok_or(SignError::InvalidThreshold)?;
+        let mut tweaked_share = internal_share + (tweak_scalar * parties_inv);
 
         if tweaked_big_p.y_is_odd().unwrap_u8() == 1 {
             tweaked_share = -tweaked_share;
@@ -164,7 +166,8 @@ impl Round for PartialSign<ProjectivePoint> {
         let signature =
             Signature::try_from(sig_bytes.as_ref()).map_err(|_| SignError::InvalidSignature)?;
 
-        let x_only_pubkey = taproot_public_key(&self.public_key).unwrap();
+        let x_only_pubkey =
+            taproot_public_key(&self.public_key).ok_or(SignError::InvalidKeyDerivation)?;
         let tweak: [u8; 32] = Sha256::new()
             .chain_update(TAP_TWEAK_HASH)
             .chain_update(x_only_pubkey.to_bytes())
@@ -179,7 +182,7 @@ impl Round for PartialSign<ProjectivePoint> {
 
         let tweaked_pubkey = internal_point + ProjectivePoint::GENERATOR * tweak_scalar;
         taproot_public_key(&tweaked_pubkey)
-            .unwrap()
+            .ok_or(SignError::InvalidKeyDerivation)?
             .verify_prehash(&self.msg_to_sign, &signature)
             .map_err(|_| SignError::InvalidSignature)?;
 
@@ -391,5 +394,46 @@ mod tests {
     #[test]
     fn sign_derived_paths_2_3() {
         run_sign_derived_paths::<2, 3, 2>();
+    }
+
+    #[test]
+    fn sign_ready_with_wrong_message_length_returns_err() {
+        let shares = run_keygen::<2, 2, ProjectivePoint>();
+        let mut rng = rand::thread_rng();
+        let path: DerivationPath = "m/0".parse().unwrap();
+        let parties: Vec<_> = shares
+            .iter()
+            .map(|ks| {
+                SignerParty::<_, ProjectivePoint>::new(
+                    Arc::new(ks.clone()),
+                    [7u8; 32],
+                    path.clone(),
+                    &mut rng,
+                )
+            })
+            .collect();
+        let (parties, msgs): (Vec<_>, Vec<_>) = run_round(parties, ()).into_iter().unzip();
+        let (parties, msgs): (Vec<_>, Vec<_>) = run_round(parties, msgs).into_iter().unzip();
+        let mut ready: Vec<_> = run_round(parties, msgs);
+
+        // a tampered persisted state must not crash the process
+        ready[0].message = vec![1, 2, 3];
+        assert!(matches!(
+            ready.remove(0).process(()).err(),
+            Some(SignError::InvalidDigest)
+        ));
+    }
+
+    #[test]
+    fn try_new_returns_err_for_hardened_path() {
+        let shares = run_keygen::<2, 2, ProjectivePoint>();
+        let mut rng = rand::thread_rng();
+        let r = SignerParty::<_, ProjectivePoint>::try_new(
+            Arc::new(shares[0].clone()),
+            [7u8; 32],
+            "m/0'".parse().unwrap(),
+            &mut rng,
+        );
+        assert!(matches!(r, Err(SignError::InvalidKeyDerivation)));
     }
 }
