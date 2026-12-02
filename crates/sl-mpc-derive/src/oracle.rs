@@ -11,6 +11,11 @@ use rand_chacha::ChaCha20Rng;
 use sha2::Sha256;
 
 /// RoHMAC-SHA256 key (16 bytes).
+///
+/// A fixed, public constant: RoHMAC is used as a keyless random oracle, so the key provides
+/// domain separation from other HMAC uses, not secrecy. The ChaCha20 expansion for outputs above
+/// 256 bits is specific to this implementation; interoperability with another implementation of
+/// the VRF specification has not been verified.
 const RO_HMAC_KEY: [u8; 16] = [
     0x49, 0xe5, 0x64, 0x72, 0x00, 0xe8, 0xd0, 0xbc, 0x8a, 0x8f, 0x44, 0x76, 0x2b, 0x14, 0x05, 0xb9,
 ];
