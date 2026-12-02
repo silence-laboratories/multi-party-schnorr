@@ -97,6 +97,15 @@ pub mod traits {
         }
     }
 
+    /// `RistrettoPoint` is the prime-order quotient of the Edwards curve:
+    /// every point is already prime-order by construction.
+    #[cfg(feature = "vrf")]
+    impl ValidPoint for curve25519_dalek::RistrettoPoint {
+        fn is_valid_public_point(&self) -> bool {
+            true
+        }
+    }
+
     #[cfg(feature = "redpallas")]
     impl ValidPoint for crate::common::redpallas::RedPallasPoint {
         fn is_valid_public_point(&self) -> bool {
@@ -108,7 +117,7 @@ pub mod traits {
 
     impl<G> GroupElem for G
     where
-        G: Group + GroupEncoding + ValidPoint + ConstantTimeEq + ValidPoint,
+        G: Group + GroupEncoding + ConstantTimeEq + ValidPoint,
         G::Scalar: ScalarReduce<[u8; 32]>,
     {
     }

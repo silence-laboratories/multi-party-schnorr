@@ -22,7 +22,7 @@ use crate::{
 };
 
 #[cfg(feature = "vrf")]
-use crate::common::traits::{GroupElem, ValidPoint};
+use crate::common::traits::GroupElem;
 
 /// Additive public key shares
 #[cfg(feature = "vrf")]
