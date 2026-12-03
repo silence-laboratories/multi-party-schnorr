@@ -1120,7 +1120,7 @@ mod test {
         run_keygen::<9, 20, ProjectivePoint>();
     }
 
-    /// AUDIT-019: the Taproot even-Y normalization must negate the additive public shares
+    /// The Taproot even-Y normalization must negate the additive public shares
     /// together with the public key and the secret shares.
     #[cfg(all(feature = "taproot", feature = "vrf"))]
     #[test]
@@ -1176,7 +1176,7 @@ mod test {
         }
     }
 
-    /// AUDIT-019: same invariant for the Orchard ak sign normalization.
+    /// Same invariant for the Orchard ak sign normalization.
     #[cfg(all(feature = "redpallas", feature = "vrf"))]
     #[test]
     fn redpallas_public_shares_match_normalized_public_key() {
