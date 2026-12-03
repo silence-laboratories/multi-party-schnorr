@@ -116,6 +116,12 @@ Enable with the `vrf` Cargo feature (implies `eddsa`, [`sl-mpc-derive`](./crates
 
 If you discover a vulnerability, please follow the instructions in [SECURITY](SECURITY.md).
 
+### Transport and message delivery are the host's responsibility
+
+This library is pure protocol logic: it provides no networking, transport, encryption or PKI, and it does not authenticate parties or establish secure channels. Securing every message is the consumer's responsibility:
+
+The same applies to serialized protocol state: states that contain secrets (keyshares, nonces, seeds, shares) must be stored only in encrypted, access-controlled, rollback-protected storage.
+
 ### Signing states are single-use
 
 `SignerParty` holds the nonce share `k_i` (in `SignEntropy`), which is committed to in

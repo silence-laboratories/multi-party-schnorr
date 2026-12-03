@@ -4,6 +4,7 @@ version = "0.1.1"
 edition = "2021"
 license-file = "../../LICENSE"
 description = "MPC signing derivation: hash-to-curve, hard derive tweak, Ristretto VRF curve types"
+readme = "README.md"
 repository = "https://github.com/silence-laboratories/multi-party-schnorr"
 rust-version = "1.88"
 
