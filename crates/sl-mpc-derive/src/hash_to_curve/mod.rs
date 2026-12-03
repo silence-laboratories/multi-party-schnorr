@@ -6,7 +6,7 @@
 //! The trait definition and error type live in [`crate::traits::hash_to_curve`].
 //! Concrete maps: [`EdwardsRo`] (Ed25519), [`RistrettoRo`] (MPC VRF).
 
-pub use crate::oracle::ro_hash_string;
+pub use crate::oracle::{ro_hash_string, ro_hash_string_labeled};
 pub use crate::protocol::*;
 pub use crate::traits::hash_to_curve::{HashToCurve, HashToCurveError};
 

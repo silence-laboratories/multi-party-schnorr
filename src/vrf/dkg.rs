@@ -76,6 +76,11 @@ impl<T> VrfDkgParty<T> {
     }
 }
 
+/// Round 1 -> 2. Input: the signed round-1 broadcast from every party.
+///
+/// The returned [`VrfKeygenMsg2`] values are **secret per recipient**: each one carries the
+/// plaintext Shamir share for `to_party`. Encrypt and sign every message to its recipient;
+/// never broadcast the returned `Vec`.
 impl Round for VrfDkgParty<VrfDkgR1> {
     type InputMessage = VrfKeygenMsg1;
     type Input = Vec<VrfKeygenMsg1>;

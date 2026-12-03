@@ -16,7 +16,7 @@ pub mod oracle;
 #[cfg(feature = "eddsa")]
 pub mod hash_to_curve;
 
-#[cfg(feature = "eddsa")]
+#[cfg(any(feature = "eddsa", feature = "k256"))]
 pub mod impls;
 
 #[cfg(feature = "vrf")]
@@ -31,7 +31,8 @@ pub use protocol::{
 
 #[cfg(feature = "eddsa")]
 pub use hash_to_curve::{
-    ro_hash_string, try_hash_bytes_to_point, EdwardsRo, HashToCurve, HashToCurveError,
+    ro_hash_string, ro_hash_string_labeled, try_hash_bytes_to_point, EdwardsRo, HashToCurve,
+    HashToCurveError,
 };
 
 #[cfg(feature = "eddsa")]

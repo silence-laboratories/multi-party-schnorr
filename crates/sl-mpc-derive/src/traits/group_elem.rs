@@ -4,7 +4,11 @@
 use crypto_bigint::subtle::ConstantTimeEq;
 use elliptic_curve::{group::GroupEncoding, Group};
 
-/// Prime-order group used by derivation / VRF curve code in this crate.
+/// Group used by derivation / VRF curve code in this crate.
+///
+/// The blanket impl below also covers `EdwardsPoint`, whose group has cofactor 8. Code that
+/// needs prime-order points must clear the cofactor first (the Edwards hash-to-curve does) and
+/// validate untrusted points; Ristretto255 and secp256k1 are prime-order.
 pub trait GroupElem: Group + GroupEncoding + ConstantTimeEq {}
 
 impl<G> GroupElem for G where G: Group + GroupEncoding + ConstantTimeEq {}

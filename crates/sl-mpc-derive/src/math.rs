@@ -35,6 +35,13 @@ where
     *full_quorum_share * (part_coeff * full_coeff.invert().unwrap())
 }
 
+/// Lagrange coefficient at zero for `my_party_id` over `party_ids`.
+///
+/// Party `i` sits at evaluation point `i + 1`, computed in `u64`, so every `u8` id (including 255)
+/// is valid. `party_ids` must hold distinct ids: a repeated id (other than `my_party_id`, which
+/// is skipped) is multiplied in twice. Distinct small evaluation points never differ by zero, so
+/// the inversions in these helpers cannot fail for `u8` ids; callers are responsible for
+/// rejecting duplicates and out-of-range ids (`apply_hard_derive` does).
 pub fn get_lagrange_coeff<G: Group>(
     my_party_id: &u8,
     party_ids: impl IntoIterator<Item = u8>,
@@ -49,4 +56,34 @@ pub fn get_lagrange_coeff<G: Group>(
         }
     }
     coeff
+}
+
+#[cfg(all(test, feature = "eddsa"))]
+mod tests {
+    use curve25519_dalek::{EdwardsPoint, Scalar};
+
+    use super::*;
+
+    #[test]
+    fn lagrange_coeff_handles_party_id_255() {
+        // Points are id + 1: ids 0 and 255 map to 1 and 256.
+        let ids = [0u8, 255];
+        let at_0 = get_lagrange_coeff::<EdwardsPoint>(&0, ids);
+        let at_255 = get_lagrange_coeff::<EdwardsPoint>(&255, ids);
+        assert_eq!(at_0, Scalar::from(256u64) * Scalar::from(255u64).invert());
+        assert_eq!(at_255, -Scalar::from(255u64).invert());
+        assert_ne!(at_0, Scalar::ZERO);
+        assert_eq!(at_0 + at_255, Scalar::ONE);
+    }
+
+    #[test]
+    fn public_share_and_shamir_helpers_accept_id_255() {
+        let ids = [254u8, 255];
+        let k = EdwardsPoint::generator();
+        // Does not panic and round-trips through the coefficient.
+        let _ = participant_public_share::<EdwardsPoint>(&k, 255, 255, ids);
+        let w = Scalar::from(5u64);
+        let d = shamir_share_from_additive_share::<EdwardsPoint>(w, 255, ids);
+        assert_eq!(d * get_lagrange_coeff::<EdwardsPoint>(&255, ids), w);
+    }
 }
