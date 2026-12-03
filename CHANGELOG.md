@@ -28,6 +28,14 @@
 
 ### Fixed
 
+- AUDIT-019: with the `vrf` feature, the Taproot even-Y normalization and the Orchard `ak`
+  sign normalization at the end of key generation (DKG, refresh, recovery, key import) negated
+  the public key and the secret share but left `Keyshare::party_public_shares` unchanged, so the
+  stored shares added up to the negated key and hard derivation of such a key failed with
+  `InconsistentKeyshare`. The shares are now negated together with the key, and
+  `KeygenParty<R2>::process` aborts if the public shares do not add up to the public key or do
+  not match the local share. Keyshares created before this fix whose public shares add up to
+  `-public_key` need every entry negated (or a key refresh).
 - `sl-mpc-derive` AUDIT-104: new `ro_hash_string_labeled(label, parts, t_bits)` binds a purpose and
   the output length into the oracle input, so outputs of different purposes or lengths are
   unrelated (no shared prefix). `ro_hash_string` is unchanged and now documents its prefix
