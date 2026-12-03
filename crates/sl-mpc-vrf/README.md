@@ -34,7 +34,8 @@ use sl_mpc_vrf::{VrfDkgContext, VrfDkgParty};
 let party = VrfDkgParty::new(total_parties, threshold, party_id);
 let mut ctx = VrfDkgContext::new(party, &mut rng)?;
 // ... ctx.round1_out(..) → VrfKeygenMsg1 (broadcast)
-// ... ctx.round1_in(..) → Vec<VrfKeygenMsg2> (P2P, one per recipient; encrypt to to_party)
+// ... ctx.round1_in(..) → Vec<VrfKeygenMsg2> (SECRET, one per recipient; each carries a plaintext
+//     Shamir share, so encrypt and sign it to to_party and never broadcast the Vec)
 // ... ctx.round2_in(msgs_addressed_to_self) → VrfKeyshare
 ```
 

@@ -6,6 +6,10 @@
 
 ### Added
 
+- `HardDeriveParty::new_domain_separated` and `VrfParty::with_purpose` (AUDIT-207): opt-in purpose
+  label for the VRF output. `HardDeriveParty::new` is unchanged; derived keys of
+  `new_domain_separated` differ from `new`, and a quorum that mixes the two aborts with a
+  consistency-hash mismatch.
 - RedPallas orchestrator-sampled rerand helpers in [`keygen::rerandomize`](src/keygen/rerandomize.rs):
   [`apply_alpha`](src/keygen/rerandomize.rs) / [`apply_alpha_bytes`](src/keygen/rerandomize.rs),
   [`decode_alpha`](src/keygen/rerandomize.rs), [`derive_rk`](src/keygen/rerandomize.rs),
@@ -24,6 +28,28 @@
 
 ### Fixed
 
+- AUDIT-019: with the `vrf` feature, the Taproot even-Y normalization and the Orchard `ak`
+  sign normalization at the end of key generation (DKG, refresh, recovery, key import) negated
+  the public key and the secret share but left `Keyshare::party_public_shares` unchanged, so the
+  stored shares added up to the negated key and hard derivation of such a key failed with
+  `InconsistentKeyshare`. The shares are now negated together with the key, and
+  `KeygenParty<R2>::process` aborts if the public shares do not add up to the public key or do
+  not match the local share. Keyshares created before this fix whose public shares add up to
+  `-public_key` need every entry negated (or a key refresh).
+- `sl-mpc-derive` AUDIT-104: new `ro_hash_string_labeled(label, parts, t_bits)` binds a purpose and
+  the output length into the oracle input, so outputs of different purposes or lengths are
+  unrelated (no shared prefix). `ro_hash_string` is unchanged and now documents its prefix
+  property. The VRF purpose mode (`with_purpose`, `new_domain_separated`) uses the labeled oracle.
+- `sl-mpc-derive` AUDIT-103: Lagrange helpers compute `id + 1` in `u64` (earlier hardening); added
+  regression tests for id 255 and documented the distinct-ids contract and why the inversions
+  cannot fail for `u8` ids.
+- `sl-mpc-derive` AUDIT-102: `apply_hard_derive` requires at least `max(threshold,
+  root.threshold())` participants, one public share per party and the local party in the set
+  (`InvalidThreshold`, `MismatchedPublicShares`, `LocalPartyNotParticipating`), and self-checks
+  `Σ_{j∈S} K_j' = pk'` and `xi_prime·G = K_i'` (`InconsistentKeyshare`). New `HardDeriveError`
+  variants.
+- `sl-mpc-derive` AUDIT-101: `HardDeriveOutput` no longer derives `PartialEq`/`Eq`, its `Debug`
+  redacts `xi_prime` and `chain_code`, and both are overwritten on drop.
 - AUDIT-004: `KeygenParty<R2>::process` rejects a `KeygenMsg2` whose `c_i_list` does not
   hold exactly `n` ciphertexts addressed `from_party -> index` (`InvalidMsgCount` /
   `InvalidParticipantSet`) instead of panicking on an out-of-bounds index.

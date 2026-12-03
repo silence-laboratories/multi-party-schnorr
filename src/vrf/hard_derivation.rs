@@ -98,7 +98,15 @@ impl<S: GroupElem> MpcDeriveInit<S> {
     }
 }
 
+/// Purpose label used by [`HardDeriveParty::new_domain_separated`].
+pub const HARD_DERIVE_VRF_PURPOSE: &[u8] = b"SL-HARD-DERIVE-V1";
+
 impl<S: GroupElem> HardDeriveParty<HardDeriveR0, S> {
+    /// Hard derivation with the plain VRF output `RO(z)` (backward compatible).
+    ///
+    /// The VRF output for `path` is then identical to a plain VRF evaluation of `path` with the
+    /// same output length on the same VRF key. Use one VRF key per purpose, or prefer
+    /// [`Self::new_domain_separated`].
     pub fn new<R: RngCore + CryptoRng>(
         init: MpcDeriveInit<S>,
         path: Vec<u8>,
@@ -110,6 +118,27 @@ impl<S: GroupElem> HardDeriveParty<HardDeriveR0, S> {
             HARD_DERIVE_VRF_OUTPUT_BITS,
             rng,
         )?;
+        Ok(Self { init, vrf })
+    }
+
+    /// Hard derivation whose VRF output is bound to [`HARD_DERIVE_VRF_PURPOSE`] (AUDIT-207).
+    ///
+    /// A plain VRF evaluation of the same bytes on the same key can no longer equal the
+    /// derivation secret. The derived keys differ from those of [`Self::new`], and every party
+    /// in the quorum must use the same constructor (a mix aborts with a consistency-hash
+    /// mismatch).
+    pub fn new_domain_separated<R: RngCore + CryptoRng>(
+        init: MpcDeriveInit<S>,
+        path: Vec<u8>,
+        rng: &mut R,
+    ) -> Result<Self, HardDeriveError> {
+        let vrf = VrfParty::new_with_output_bits(
+            Arc::new(init.vrf_keyshare.clone()),
+            path,
+            HARD_DERIVE_VRF_OUTPUT_BITS,
+            rng,
+        )?
+        .with_purpose(HARD_DERIVE_VRF_PURPOSE.to_vec())?;
         Ok(Self { init, vrf })
     }
 }
@@ -240,11 +269,27 @@ mod tests {
         path: &[u8],
         threshold: usize,
     ) -> Vec<HardDeriveOutputEd25519> {
+        run_hard_derive_with(inits, path, threshold, false)
+    }
+
+    fn run_hard_derive_with(
+        inits: Vec<MpcDeriveInitEd25519>,
+        path: &[u8],
+        threshold: usize,
+        domain_separated: bool,
+    ) -> Vec<HardDeriveOutputEd25519> {
         let mut rng = rand::thread_rng();
         let parties: Vec<_> = inits
             .iter()
             .cloned()
-            .map(|init| HardDerivePartyEd25519::new(init, path.to_vec(), &mut rng).unwrap())
+            .map(|init| {
+                if domain_separated {
+                    HardDerivePartyEd25519::new_domain_separated(init, path.to_vec(), &mut rng)
+                } else {
+                    HardDerivePartyEd25519::new(init, path.to_vec(), &mut rng)
+                }
+                .unwrap()
+            })
             .collect();
 
         let (parties, msgs0): (Vec<_>, Vec<_>) = run_round(parties, ()).into_iter().unzip();
@@ -315,6 +360,21 @@ mod tests {
         VerifyingKey::from(expected_soft_pk)
             .verify(TEST_SIGN_MESSAGE, &sig)
             .expect("press the red button");
+    }
+
+    #[test]
+    fn mpc_hard_derive_domain_separated_differs_and_is_consistent() {
+        let inits: Vec<_> = mpc_derive_init::<2, 3>().to_vec();
+        let path = b"m/44'/0'/0'";
+
+        let plain = run_hard_derive_with(inits.clone(), path, 2, false);
+        let sep = run_hard_derive_with(inits.clone(), path, 2, true);
+        let sep_again = run_hard_derive_with(inits, path, 2, true);
+
+        assert_eq!(sep[0].public_key_prime, sep[1].public_key_prime);
+        assert_eq!(sep[0].public_key_prime, sep_again[0].public_key_prime);
+        assert_ne!(sep[0].public_key_prime, plain[0].public_key_prime);
+        assert_ne!(sep[0].chain_code, plain[0].chain_code);
     }
 
     #[test]

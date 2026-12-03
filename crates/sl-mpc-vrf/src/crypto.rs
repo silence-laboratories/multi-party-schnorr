@@ -61,6 +61,7 @@ pub(crate) fn hash_consistency(
     party_shares: &[RistrettoPoint],
     message: &[u8],
     output_bits: usize,
+    purpose: Option<&[u8]>,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new()
         .chain(b"SL-VRF-CONSISTENCY")
@@ -69,10 +70,16 @@ pub(crate) fn hash_consistency(
     for share in party_shares {
         hasher = hasher.chain(share.compress().as_bytes());
     }
-    hasher
+    hasher = hasher
         .chain((message.len() as u64).to_be_bytes())
         .chain(message)
-        .chain((output_bits as u64).to_be_bytes())
-        .finalize()
-        .into()
+        .chain((output_bits as u64).to_be_bytes());
+    // Appended only when set, so the default hash is unchanged.
+    if let Some(purpose) = purpose {
+        hasher = hasher
+            .chain(b"purpose")
+            .chain((purpose.len() as u64).to_be_bytes())
+            .chain(purpose);
+    }
+    hasher.finalize().into()
 }

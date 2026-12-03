@@ -101,6 +101,20 @@ where
     }
 }
 
+impl<G: GroupElem> VrfParty<VrfR0, G> {
+    /// Bind this evaluation to a purpose label (AUDIT-207); see
+    /// [`sl_mpc_vrf::eval::Context::with_purpose`].
+    ///
+    /// Every evaluator in the quorum must use the same purpose, otherwise the run aborts with a
+    /// consistency-hash mismatch. Without a purpose the output is the plain `RO(z)`.
+    pub fn with_purpose(self, purpose: Vec<u8>) -> Result<Self, VrfError> {
+        Ok(Self {
+            ctx: self.ctx.with_purpose(purpose)?,
+            _phase: PhantomData,
+        })
+    }
+}
+
 impl<G> Round for VrfParty<VrfR0, G>
 where
     G: GroupElem + VrfGroup,

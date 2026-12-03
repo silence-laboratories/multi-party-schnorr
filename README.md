@@ -82,7 +82,8 @@ Enable with the `vrf` Cargo feature (implies `eddsa`, [`sl-mpc-derive`](./crates
 **VRF DKG** ([`vrf::dkg`](./src/vrf/dkg.rs), Protocol 12) produces a Ristretto `Keyshare<VrfPoint>` with per-party additive public shares required for eval. Entry points:
 
 - [`VrfDkgParty`](./src/vrf/dkg.rs) / [`VrfDkgR0`](./src/vrf/dkg.rs) / [`VrfDkgR1`](./src/vrf/dkg.rs) / [`VrfDkgR2`](./src/vrf/dkg.rs) — [`Round`](./src/common/traits.rs) adapter over `sl_mpc_vrf`
-- [`VrfKeygenMsg1`](./src/vrf/dkg.rs) / [`VrfKeygenMsg2`](./src/vrf/dkg.rs) — broadcast messages
+- [`VrfKeygenMsg1`](./src/vrf/dkg.rs) — round-1 commitment: signed broadcast. All parties must receive the same message from each sender (reliable broadcast).
+- [`VrfKeygenMsg2`](./src/vrf/dkg.rs) — round-2 opening: **secret, one message per recipient**. It carries that recipient's plaintext Shamir share, so the host **must** encrypt it to `to_party` and sign it; never broadcast it or send the whole `Vec` over one channel.
 - [`setup_vrf_keygen(t, n)`](./src/vrf/dkg.rs) — initialize all parties (`Result`, rejects invalid parameters)
 - [`run_vrf_keygen`](./src/vrf/dkg.rs) — local full-quorum run (`test-support` only)
 
@@ -93,6 +94,8 @@ Enable with the `vrf` Cargo feature (implies `eddsa`, [`sl-mpc-derive`](./crates
 - [`MpcDeriveInit::with_ristretto_vrf`](./src/vrf/hard_derivation.rs)(`root_keyshare`, `vrf_keyshare`)
 - [`HardDeriveParty`](./src/vrf/hard_derivation.rs) and [`keyshare_after_hard_derive`](./src/vrf/hard_derivation.rs)
 - Ed25519 aliases: `MpcDeriveInitEd25519`, `HardDerivePartyEd25519` (with `eddsa` + `vrf`)
+
+**One VRF key per purpose.** `HardDeriveParty::new` uses the plain VRF output `RO(z)`, so a plain VRF evaluation of the same bytes (same output length) on the same VRF key equals the hard-derivation secret: never publish VRF outputs from a key that is also used for hard derivation. `HardDeriveParty::new_domain_separated` binds the output to a purpose label and removes the overlap; derived keys differ from `new`, and every party in the quorum must use the same constructor. VRF evaluation always needs exactly `t` participants.
 
 
 ### Feature Flags
@@ -113,6 +116,12 @@ Enable with the `vrf` Cargo feature (implies `eddsa`, [`sl-mpc-derive`](./crates
 
 If you discover a vulnerability, please follow the instructions in [SECURITY](SECURITY.md).
 
+### Transport and message delivery are the host's responsibility
+
+This library is pure protocol logic: it provides no networking, transport, encryption or PKI, and it does not authenticate parties or establish secure channels. Securing every message is the consumer's responsibility:
+
+The same applies to serialized protocol state: states that contain secrets (keyshares, nonces, seeds, shares) must be stored only in encrypted, access-controlled, rollback-protected storage.
+
 ### Signing states are single-use
 
 `SignerParty` holds the nonce share `k_i` (in `SignEntropy`), which is committed to in
@@ -122,13 +131,6 @@ with different inbound messages yields two partial signatures under the same `k_
 different challenges, from which a co-signer can recover the secret share
 (`(s_i - s_i') / (e - e')`).
 
-If persistence across process boundaries is unavoidable (for example an air-gapped signer),
-store the state in single-use, rollback-protected storage — delete-on-read, monotonic
-sequence numbers or equivalent — and delete it after processing. This crate cannot detect a
-host handing the same serialised blob to `process` twice; `process(self)` consumes the value
-and the entropy is zeroised on drop (including on error paths), but that does not protect
-against re-submitting a stored blob. (`R2` pins the peer commitment list, so replaying it
-cannot change the transcript, but the same rule still applies.)
 
 ## Security Audit
 

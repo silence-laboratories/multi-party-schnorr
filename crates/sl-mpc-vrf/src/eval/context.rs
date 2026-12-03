@@ -11,8 +11,9 @@ use sha2::{digest::Update, Digest, Sha256};
 use sl_mpc_derive::{
     impls::ristretto::VrfGroup,
     math::{get_lagrange_coeff, participant_public_share},
-    ro_hash_string, ED25519_VRF_OUTPUT_BITS,
+    ro_hash_string, ro_hash_string_labeled, ED25519_VRF_OUTPUT_BITS,
 };
+use zeroize::Zeroize;
 
 use crate::{
     crypto::{calculate_final_session_id_pairs, hash_consistency, validate_input_messages},
@@ -30,14 +31,18 @@ pub struct VrfOutput {
 }
 
 /// Key material and round state for MPC VRF evaluation.
+///
+/// **Secret.** Holds the Shamir share and the proof-nonce seed, both wiped on drop. Not `Clone`:
+/// with the `serde` feature the serialized state is equally secret and must be stored encrypted.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone)]
 pub struct Context {
     party_id: u8,
     threshold: u8,
     total_parties: u8,
     message: Vec<u8>,
     output_bits: usize,
+    /// Optional purpose label mixed into the output and the consistency hash.
+    purpose: Option<Vec<u8>>,
     shamir_share: Scalar,
     public_key: RistrettoPoint,
     party_public_shares: Vec<RistrettoPoint>,
@@ -54,6 +59,13 @@ pub struct Context {
 
     msg0_generated: bool,
     round0_complete: bool,
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        self.shamir_share.zeroize();
+        self.seed.zeroize();
+    }
 }
 
 impl Context {
@@ -110,6 +122,7 @@ impl Context {
             total_parties,
             message,
             output_bits,
+            purpose: None,
             shamir_share,
             public_key,
             party_public_shares,
@@ -123,6 +136,23 @@ impl Context {
             msg0_generated: false,
             round0_complete: false,
         })
+    }
+
+    /// Bind the evaluation to a purpose label (AUDIT-207).
+    ///
+    /// Without a purpose the output is `RO(z)` (the specification's VRF output), so two uses of
+    /// one VRF key that share `message` and `output_bits` produce the same bytes. With a purpose
+    /// the output is `RO(label ‖ purpose ‖ output_bits ‖ z)` and the label is part of the
+    /// round-0 consistency hash, so every evaluator must use the same purpose or the run aborts.
+    /// The default (no purpose) output is unchanged.
+    ///
+    /// Must be called before [`Context::round0_out`]; `purpose` must not be empty.
+    pub fn with_purpose(mut self, purpose: Vec<u8>) -> Result<Self, VrfError> {
+        if self.msg0_generated || purpose.is_empty() {
+            return Err(VrfError::InvalidState);
+        }
+        self.purpose = Some(purpose);
+        Ok(self)
     }
 
     pub fn party_id(&self) -> u8 {
@@ -164,6 +194,7 @@ impl Context {
             &self.party_public_shares,
             &self.message,
             self.output_bits,
+            self.purpose.as_deref(),
         );
         self.msg0_generated = true;
 
@@ -330,7 +361,14 @@ impl Context {
             z += z_j;
         }
 
-        let output = ro_hash_string(&[z.compress().as_bytes()], self.output_bits);
+        let output = match self.purpose.as_deref() {
+            None => ro_hash_string(&[z.compress().as_bytes()], self.output_bits),
+            Some(purpose) => ro_hash_string_labeled(
+                b"SL-VRF-Output",
+                &[purpose, z.compress().as_bytes()],
+                self.output_bits,
+            ),
+        };
 
         Ok(VrfOutput {
             output,
@@ -571,5 +609,106 @@ mod tests {
 
         assert_ne!(out_a, out_b);
         assert_eq!(out_a, out_a2);
+    }
+
+    /// Run a 2-of-3 evaluation where party `i` uses `purposes[i]`.
+    fn eval_with_purposes(
+        shares: &[crate::dkg::VrfKeyshare],
+        message: &[u8],
+        output_bits: usize,
+        purposes: [Option<&[u8]>; 2],
+    ) -> Result<alloc::vec::Vec<super::VrfOutput>, VrfError> {
+        let mut rng = rand::thread_rng();
+        let mut parties: alloc::vec::Vec<Context> = shares
+            .iter()
+            .take(2)
+            .zip(purposes)
+            .map(|(ks, purpose)| {
+                let ctx = Context::new_with_output_bits(
+                    ks.party_id,
+                    ks.threshold,
+                    ks.total_parties,
+                    message.to_vec(),
+                    output_bits,
+                    *ks.shamir_share(),
+                    *ks.public_key(),
+                    ks.party_public_shares().to_vec(),
+                    None,
+                    &mut rng,
+                )
+                .unwrap();
+                match purpose {
+                    Some(p) => ctx.with_purpose(p.to_vec()).unwrap(),
+                    None => ctx,
+                }
+            })
+            .collect();
+
+        let msg0: alloc::vec::Vec<_> = parties
+            .iter_mut()
+            .map(|p| p.round0_out().unwrap())
+            .collect();
+        let msg1 = parties
+            .iter_mut()
+            .map(|p| p.round0_in(msg0.clone(), None))
+            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+        parties
+            .into_iter()
+            .map(|p| p.round1_in(msg1.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn eval_purpose_separates_outputs_and_defaults_are_unchanged() {
+        let shares = vrf_dkg_inner(init_states(3, 2));
+        let m = b"m/44'/0'/0'";
+
+        let plain = eval_with_purposes(&shares, m, 256, [None, None]).unwrap();
+        let again = eval_with_purposes(&shares, m, 256, [None, None]).unwrap();
+        assert_eq!(plain[0].output, plain[1].output);
+        assert_eq!(
+            plain[0].output, again[0].output,
+            "default output is deterministic"
+        );
+
+        let a = eval_with_purposes(&shares, m, 256, [Some(b"A"), Some(b"A")]).unwrap();
+        let b = eval_with_purposes(&shares, m, 256, [Some(b"B"), Some(b"B")]).unwrap();
+        assert_eq!(a[0].output, a[1].output);
+        assert_ne!(a[0].output, plain[0].output);
+        assert_ne!(a[0].output, b[0].output);
+
+        // The requested length is bound too: a shorter output is not a prefix of a longer one.
+        let a128 = eval_with_purposes(&shares, m, 128, [Some(b"A"), Some(b"A")]).unwrap();
+        assert_ne!(a128[0].output[..], a[0].output[..16]);
+    }
+
+    #[test]
+    fn eval_rejects_mixed_purposes() {
+        let shares = vrf_dkg_inner(init_states(3, 2));
+        let m = b"path";
+        for purposes in [[Some(&b"A"[..]), None], [Some(b"A"), Some(b"B")]] {
+            let err = eval_with_purposes(&shares, m, 256, purposes).err();
+            assert!(
+                matches!(err, Some(VrfError::ConsistencyHashMismatch(_))),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn eval_purpose_must_be_set_before_round0_and_non_empty() {
+        let shares = vrf_dkg_inner(init_states(3, 2));
+        let mut ctx = init_eval_states(&shares, b"m").remove(0);
+        ctx.round0_out().unwrap();
+        assert_eq!(
+            ctx.with_purpose(b"A".to_vec()).err(),
+            Some(VrfError::InvalidState)
+        );
+
+        let ctx = init_eval_states(&shares, b"m").remove(0);
+        assert_eq!(
+            ctx.with_purpose(alloc::vec::Vec::new()).err(),
+            Some(VrfError::InvalidState)
+        );
     }
 }

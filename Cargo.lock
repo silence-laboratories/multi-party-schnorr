@@ -796,7 +796,6 @@ version = "0.1.1"
 dependencies = [
  "crypto-bigint",
  "curve25519-dalek",
- "ed25519-dalek",
  "elliptic-curve",
  "ff",
  "hmac",

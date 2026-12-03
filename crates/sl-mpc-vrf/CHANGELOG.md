@@ -4,8 +4,29 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- AUDIT-207: `eval::Context::with_purpose`. The output becomes
+  `RO("SL-VRF-Output" ‖ purpose ‖ output_bits ‖ z)` and the purpose is part of the round-0
+  consistency hash (a mixed quorum aborts). The default output (`RO(z)`) is unchanged. The serde
+  layout of `eval::Context` gains a `purpose` field.
 ### Fixed
 
+- AUDIT-206: Lagrange / evaluation-point arithmetic widens party ids to `u64` before adding 1
+  everywhere in the DKG; regression tests cover id 255.
+- AUDIT-205: DKG `Context::round2_in` is single-use. A successful call wipes the dealing secrets
+  and sets `round2_complete`; later calls return `InvalidState`. A failed call leaves the context
+  usable for a retry.
+- AUDIT-204: secrets are wiped. `P2pShare` is `ZeroizeOnDrop` and no longer `Copy`; the DKG
+  dealing polynomial is stored in a zeroizing `SecretPolynomial` (same serde layout) and
+  `Context` wipes polynomial, shares, nonce seed and chain-code contribution on drop;
+  `VrfKeyshare` wipes `d_i` on drop; eval `Context` wipes its share and nonce seed on drop and is
+  no longer `Clone`. Round-2 plaintext and scalar temporaries are zeroized. Docs state that
+  serialized `Context` / `VrfKeyshare` state is secret.
+- AUDIT-202: VRF DKG `final_sid` now covers every sender's round-1 commitment
+  (`SL-VRF-DKG-Commitments`). A dealer that sends different commitments to different parties can
+  no longer make honest parties finish with different keys: they derive different session ids and
+  reject each other's round-2 messages. **Wire-incompatible** with earlier pre-releases.
 - VRF eval [`Context::round0_in`](src/eval/context.rs) rejects re-entry once `round0_complete`
   is set (was checking only `msg0_generated`), closing a DH-tuple proof nonce-reuse path that
   could extract `λ_j · d_j`.
@@ -16,6 +37,9 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ### Changed
 
+- AUDIT-203: documented that `VrfKeygenMsg2` / `P2pShare` carry plaintext Shamir shares and must be
+  encrypted per recipient (type docs, `round1_in`, crate README); the root README no longer calls
+  the VRF DKG messages "broadcast". No wire change.
 - `VrfKeygenMsg2` is a per-recipient P2P opening (`to_party` + single `share`) instead of a broadcast `c_i_list`. Hosts must encrypt each message to `to_party`.
 - Round-1 `hash_commitment` covers the public polynomial, `r_i`, and `chain_code_id` (Shamir shares are checked with Feldman).
 - [`VrfKeygenMsg2`](src/dkg/messages.rs) carries public `chain_code_id`; round 2 requires it to match `share.data[32..]`.
