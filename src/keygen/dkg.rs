@@ -642,6 +642,10 @@ where
 
         let public_key = big_a_poly.get_constant();
 
+        // Public key before the sign normalizations below, to detect a negation (AUDIT-019).
+        #[cfg(feature = "vrf")]
+        let public_key_before_normalize = public_key;
+
         #[cfg(feature = "vrf")]
         let party_public_shares = compute_additive_public_shares(&big_a_poly, self.params.n);
 
@@ -707,6 +711,31 @@ where
                 (public_key, d_i_share)
             }
         };
+
+        // The normalizations above negate the public key and every party's share, so the
+        // additive public shares K_j = λ_j·d_j·G must be negated with them (AUDIT-019).
+        #[cfg(feature = "vrf")]
+        let party_public_shares: Vec<G> = if public_key != public_key_before_normalize {
+            party_public_shares.into_iter().map(|k| -k).collect()
+        } else {
+            party_public_shares
+        };
+
+        // Invariant of the stored keyshare: the public shares add up to the public key and
+        // the local one matches this party's secret share.
+        #[cfg(feature = "vrf")]
+        {
+            let sum = party_public_shares
+                .iter()
+                .fold(G::identity(), |acc, k| acc + k);
+            let coeff =
+                crate::common::get_lagrange_coeff::<G>(&self.params.party_id, 0..self.params.n);
+            let local = G::generator() * (d_i_share * coeff);
+            let stored = party_public_shares.get(self.params.party_id as usize);
+            if sum != public_key || stored != Some(&local) {
+                return Err(KeygenError::Abort("inconsistent party public shares"));
+            }
+        }
 
         let key_id = self
             .params
@@ -1089,6 +1118,109 @@ mod test {
         run_keygen::<3, 5, ProjectivePoint>();
         run_keygen::<5, 10, ProjectivePoint>();
         run_keygen::<9, 20, ProjectivePoint>();
+    }
+
+    /// The Taproot even-Y normalization must negate the additive public shares
+    /// together with the public key and the secret shares.
+    #[cfg(all(feature = "taproot", feature = "vrf"))]
+    #[test]
+    fn taproot_public_shares_match_normalized_public_key() {
+        use elliptic_curve::point::AffineCoordinates;
+        use k256::ProjectivePoint;
+
+        use crate::common::{get_lagrange_coeff, participant_public_share};
+
+        // About half of the runs negate the key, so 16 runs cover both branches.
+        for _ in 0..16 {
+            let shares = run_keygen::<2, 3, ProjectivePoint>();
+            let public_key = shares[0].public_key;
+            assert!(!bool::from(public_key.to_affine().y_is_odd()));
+
+            for share in &shares {
+                let sum = share
+                    .party_public_shares()
+                    .iter()
+                    .fold(ProjectivePoint::IDENTITY, |acc, k| acc + k);
+                assert_eq!(sum, public_key);
+
+                let coeff = get_lagrange_coeff::<ProjectivePoint>(&share.party_id(), 0..3);
+                assert_eq!(
+                    ProjectivePoint::GENERATOR * (share.d_i * coeff),
+                    share.party_public_shares()[share.party_id() as usize]
+                );
+            }
+
+            // The two equations `apply_hard_derive` checks for a quorum, here {0, 1}.
+            let quorum = [0u8, 1u8];
+            let subset_sum = quorum.iter().fold(ProjectivePoint::IDENTITY, |acc, &pid| {
+                acc + participant_public_share(
+                    &shares[0].party_public_shares()[pid as usize],
+                    pid,
+                    3,
+                    quorum.iter().copied(),
+                )
+            });
+            assert_eq!(subset_sum, public_key);
+            for &pid in &quorum {
+                let share = &shares[pid as usize];
+                assert_eq!(
+                    ProjectivePoint::GENERATOR * share.scalar_share_interpolate(quorum.to_vec()),
+                    participant_public_share(
+                        &share.party_public_shares()[pid as usize],
+                        pid,
+                        3,
+                        quorum.iter().copied(),
+                    )
+                );
+            }
+        }
+    }
+
+    /// Same invariant for the Orchard ak sign normalization.
+    #[cfg(all(feature = "redpallas", feature = "vrf"))]
+    #[test]
+    fn redpallas_public_shares_match_normalized_public_key() {
+        use crate::common::redpallas::RedPallasPoint;
+        use crate::common::utils::support::run_round;
+        use crate::keygen::utils::generate_pki;
+        use elliptic_curve::Group;
+        use rand::{Rng, SeedableRng};
+
+        let (t, n) = (2u8, 3u8);
+        for seed in 0..16 {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            let (party_key_list, party_pubkey_list) = generate_pki(n.into(), &mut rng);
+            let parties: Vec<_> = (0..n)
+                .map(|idx| {
+                    KeygenParty::new(
+                        t,
+                        n,
+                        idx,
+                        party_key_list[idx as usize].clone(),
+                        party_pubkey_list.clone(),
+                        None,
+                        None,
+                        rng.gen(),
+                        None,
+                    )
+                    .unwrap()
+                    .with_orchard_ak_sign_normalize()
+                })
+                .collect();
+
+            let (actors, msgs): (Vec<_>, Vec<_>) = run_round(parties, ()).into_iter().unzip();
+            let (actors, msgs): (Vec<_>, Vec<_>) = run_round(actors, msgs).into_iter().unzip();
+            let shares: Vec<Keyshare<RedPallasPoint>> = run_round(actors, msgs);
+
+            for share in &shares {
+                assert!(!share.public_key.y_coord_sign_bit_set());
+                let sum = share
+                    .party_public_shares()
+                    .iter()
+                    .fold(RedPallasPoint::identity(), |acc, k| acc + k);
+                assert_eq!(sum, share.public_key);
+            }
+        }
     }
 
     #[cfg(feature = "eddsa")]
