@@ -126,10 +126,7 @@ The same applies to serialized protocol state: states that contain secrets (keys
 
 `SignerParty` holds the nonce share `k_i` (in `SignEntropy`), which is committed to in
 round 1 before the session transcript exists. A signing state — and any re-serialisation of
-it — must be processed **exactly once**. Processing the same serialised `R0`/`R1` state twice
-with different inbound messages yields two partial signatures under the same `k_i` but
-different challenges, from which a co-signer can recover the secret share
-(`(s_i - s_i') / (e - e')`).
+it — must be processed **exactly once**. 
 
 
 ## Security Audit
