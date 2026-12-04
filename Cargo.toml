@@ -25,6 +25,10 @@ required-features = [ "eddsa", "test-support" ]
 name = "refresh"
 required-features = [ "eddsa", "test-support" ]
 
+[[test]]
+name = "pearl_taproot"
+required-features = [ "taproot", "test-support" ]
+
 [features]
 default = ["eddsa", "session"]
 eddsa = ["curve25519-dalek", "ed25519-dalek", "dep:sl-mpc-derive", "sl-mpc-derive/eddsa"]
