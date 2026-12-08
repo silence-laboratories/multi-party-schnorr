@@ -4,6 +4,22 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0-rc.1] - 2026-12-08
+
+Version note: `0.1.0` was released before the `0.1.0-pre.N` series, which semver orders below
+it. This release moves to `0.2.0` so the version increases.
+
+### Breaking
+
+- VRF DKG is wire-incompatible with earlier versions (AUDIT-202): a DKG with mixed versions
+  aborts. VRF evaluation without a purpose is unchanged and interoperates.
+- Serialised DKG `Context` and eval `Context` values from earlier versions do not deserialise
+  (new fields `nonce_seed`, `round2_complete`, `purpose`). Existing `VrfKeyshare` values load
+  unchanged.
+- `P2pShare` is no longer `Copy`, eval `Context` is no longer `Clone`, `VrfKeyshare` implements
+  `Drop`.
+- Requires `sl-mpc-derive` 0.2.0.
+
 ### Added
 
 - AUDIT-207: `eval::Context::with_purpose`. The output becomes
@@ -45,6 +61,8 @@ All notable changes to `sl-mpc-vrf` are documented in this file.
 - [`VrfKeygenMsg2`](src/dkg/messages.rs) carries public `chain_code_id`; round 2 requires it to match `share.data[32..]`.
 - [`Context::round1_in`](src/dkg/context.rs) returns `Vec<VrfKeygenMsg2>` (one message per party).
 - [`Context::round2_in`](src/dkg/context.rs) requires every inbound message to be addressed to this party.
+
+[0.2.0-rc.1]: https://github.com/silence-laboratories/multi-party-schnorr/compare/sl-mpc-vrf/v0.1.0-pre.2...sl-mpc-vrf/v0.2.0-rc.1
 
 ## [0.1.0-pre.2] - 2026-05-27
 

@@ -4,6 +4,67 @@
 
 ## [Unreleased]
 
+## [2.0.0-rc.1] - 2026-12-08
+
+Workspace crates released together: `sl-mpc-derive` 0.2.0, `sl-mpc-vrf` 0.2.0-rc.1,
+`sl-mpc-mlsag` 0.1.0-pre.2.
+
+### Breaking
+
+Compared with 1.3.0-pre.15:
+
+- **Protocol (mixed versions abort).** DKG, key refresh / recovery / import, signing (EdDSA,
+  Taproot, RedPallas), quorum change and VRF DKG now hash more data into their commitments and
+  session ids (AUDIT-001, AUDIT-005, AUDIT-202). Message layouts are unchanged, but a session in
+  which some parties run 1.3.x and others run 2.0 aborts (`ProofError`, `InvalidSessionId`,
+  `InvalidParticipantSet`). VRF evaluation, hard derivation with `HardDeriveParty::new` and
+  RedPallas re-randomisation are unaffected.
+- **Persisted protocol states.** A DKG / refresh / signing state saved mid-session by 1.3.x
+  cannot be completed with 2.0. Serialised VRF DKG and VRF eval `Context` values from earlier
+  versions do not deserialise (new fields without defaults).
+- **API.**
+  - `GroupElem` requires the new `ValidPoint` trait, and the public generic types
+    (`Keyshare`, `KeygenParty`, `SignerParty`, quorum-change types, `KeyRefreshData`, messages)
+    bound `G: ValidPoint`. Custom curve types must implement it.
+  - New error variants on enums that are not `#[non_exhaustive]`: `SignError::InvalidSessionId`,
+    `DeriveError::InvalidDerivationPath`, `RerandError::{ZeroAlpha, IdentityRk,
+    InvalidAlphaEncoding, RkMismatch}`, `HardDeriveError::{MismatchedPublicShares,
+    LocalPartyNotParticipating, InconsistentKeyshare}`.
+  - `sl-mpc-derive`: `HardDeriveOutput` no longer implements `PartialEq` / `Eq` / derived
+    `Debug` and implements `Drop`, so its fields cannot be moved out.
+  - `sl-mpc-vrf`: `P2pShare` is no longer `Copy`, eval `Context` is no longer `Clone`,
+    `VrfKeyshare` implements `Drop`.
+- **Stricter hard derivation.** `apply_hard_derive` requires the local party in the
+  participating set and at least `max(threshold, root.threshold())` participants, and rejects a
+  root keyshare whose public shares do not add up to its public key (`InconsistentKeyshare`).
+
+### Migration
+
+1. **Upgrade every party together.** Do not run DKG, refresh, quorum change, signing or VRF DKG
+   sessions across versions.
+2. **Drain in-flight sessions** (finish or discard saved protocol states) before upgrading.
+3. **Existing keyshares need no conversion.** The `Keyshare` and `VrfKeyshare` serialisation is
+   unchanged: old keyshares load, sign, soft-derive, refresh, re-randomise and evaluate the VRF
+   with the same results.
+4. **secp256k1 (Taproot) keyshares built with the `vrf` feature: check for AUDIT-019.** About
+   half of the keys generated before this release have `party_public_shares` that add up to
+   `-public_key` (the even-Y normalisation negated the key but not the stored public shares).
+   - Detect with `Σ keyshare.party_public_shares() == -keyshare.public_key()` on any one
+     party's keyshare.
+   - Signing with such a key is unaffected, but hard derivation now fails with
+     `InconsistentKeyshare`.
+   - Fix: run a key refresh with all parties on 2.0. It keeps `public_key` and
+     `root_chain_code`, so hard derivation afterwards yields the same child keys as before.
+   - Child keyshares already derived from such a root sign correctly and can be kept. If they are
+     re-derived after the refresh, every party must re-derive and replace its child keyshare at
+     the same time: re-derived shares cannot be mixed with old ones in one signing session.
+   - Orchard keys created with `with_orchard_ak_sign_normalize()` can carry the same
+     inconsistency; it has no effect today because RedPallas has no hard derivation.
+5. **Keep `HardDeriveParty::new`** for existing keys. `new_domain_separated` derives different
+   keys.
+6. **Update integrations** for the API changes above; prefer the new `try_new*` constructors for
+   derivation paths from untrusted input.
+
 ### Added
 
 - `HardDeriveParty::new_domain_separated` and `VrfParty::with_purpose` (AUDIT-207): opt-in purpose
@@ -114,6 +175,8 @@
 - AUDIT-017 (documentation): the `seed` parameter of `KeygenParty::new`, the three
   `QCParty*::new` constructors and `server_init` documents that it is the sole source of
   randomness and must be fresh, secret and never reused.
+
+[2.0.0-rc.1]: https://github.com/silence-laboratories/multi-party-schnorr/compare/multi-party-schnorr/v1.3.0-pre.6...multi-party-schnorr/v2.0.0-rc.1
 
 ## [1.3.0-pre.6] - 2026-06-26
 
